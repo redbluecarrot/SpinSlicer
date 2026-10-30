@@ -1,11 +1,9 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc">
-  <title id="title">SpinSlicer</title>
-  <desc id="desc">A rotating projection slice inside a circular vat</desc>
-  <rect width="256" height="256" rx="52" fill="#121319"/>
-  <circle cx="128" cy="128" r="91" fill="#232733" stroke="#2fa572" stroke-width="10"/>
-  <circle cx="128" cy="128" r="68" fill="none" stroke="#3d8bfd" stroke-width="8" opacity=".9"/>
-  <path d="M128 43a85 85 0 0 1 73.6 42.5L128 128Z" fill="#2fa572" opacity=".95"/>
-  <path d="M201.6 170.5A85 85 0 0 1 128 213v-85Z" fill="#3d8bfd" opacity=".88"/>
-  <circle cx="128" cy="128" r="16" fill="#f4f7fb"/>
-  <circle cx="128" cy="128" r="7" fill="#121319"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" role="img" aria-labelledby="title desc"><title id="title">SpinSlicer</title>
+  <desc id="desc">A brain inside a vial of resin</desc>
+  <rect width="256" height="256" rx="56" fill="#FF8DB5"/>
+  <path d="M78 44 V176 C78 205 100 226 128 226 C156 226 178 205 178 176 V44" fill="#141217"/>
+  <path d="M64 44 H192" stroke="#141217" stroke-width="12" stroke-linecap="round"/>
+  <path d="M90 104 C108 100 150 108 166 103" fill="none" stroke="#FF8DB5" stroke-width="4" stroke-linecap="round" opacity=".45"/>
+  <g fill="#FFD3E3"><circle cx="104" cy="132" r="22"/><circle cx="96" cy="156" r="20"/><circle cx="112" cy="174" r="17"/><circle cx="124" cy="122" r="18"/><circle cx="152" cy="132" r="22"/><circle cx="160" cy="156" r="20"/><circle cx="144" cy="174" r="17"/><circle cx="132" cy="122" r="18"/><rect x="100" y="128" width="56" height="52" rx="10"/></g>
+  <g fill="none" stroke="#141217" stroke-width="5.5" stroke-linecap="round"><path d="M128 108 V188"/><path d="M98 138 C108 132 116 140 112 148 C108 156 116 162 122 158"/><path d="M158 138 C148 132 140 140 144 148 C148 156 140 162 134 158"/><path d="M96 166 C102 162 108 168 112 172"/><path d="M160 166 C154 162 148 168 144 172"/></g>
 </svg>
