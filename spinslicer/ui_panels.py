@@ -15,6 +15,8 @@ ui_panels.py
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 from typing import Callable, Optional, Sequence
 
@@ -373,6 +375,11 @@ class ProcessSettingsPanel(QWidget):
         head_l.addWidget(self.step_label)
         head_l.addWidget(self.title)
         self.todo.setVisible(False)        # the step hints are gone; the label only keeps old callers working
+        self.calibration_notice = QLabel()
+        self.calibration_notice.setObjectName("warnLine")
+        self.calibration_notice.setWordWrap(True)
+        self.calibration_notice.setProperty("_spinslicer_skip_text_translation", True)
+        head_l.addWidget(self.calibration_notice)
         root.addWidget(head)
 
         self._stack = QStackedWidget()
@@ -1442,6 +1449,31 @@ class ProcessSettingsPanel(QWidget):
                 "contrast": float(self.projector_contrast.value()), "vial_width_px": int(self.output_res.value_int()),
                 "offset_x_px": int(self.offset_x.value())}
 
+    def exposure_profile(self) -> str:
+        """Identify the hardware and optical settings used for a physical exposure test."""
+        settings = (self.printer_profile_id(), self.printer_values(), self.screen_size(),
+                    self.has_bath(), self.n_liquid.value(), self.alpha_absorption.value(),
+                    self.n_resin.value(), self.projector_gamma.value(), self.throw_mm(),
+                    self.projector_blur.value(), self.field_height.value(), self.offset_y.value())
+        return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+
+    def exposure_confirmed(self) -> bool:
+        dose = self.gel_dose.value()
+        return dose > 0 and self._settings.value(
+            "calibration/dose/" + self.exposure_profile(), "") == str(dose)
+
+    def _refresh_calibration_notice(self) -> None:
+        if self.projector_irradiance.value() <= 0 or self.alpha_absorption.value() <= 0:
+            message = "Нет расчёта выдержки. Укажите облучённость проектора и поглощение смолы в настройках."
+        elif self.gel_dose.value() <= 0:
+            message = "Выдержка не откалибрована. Напечатайте шкалу дозы в разделе «Смола»."
+        elif not self.exposure_confirmed():
+            message = "Выдержка расчётная. Для этих настроек нет подтверждённой калибровки по шкале дозы."
+        else:
+            message = ""
+        self.calibration_notice.setText(tr(message) if message else "")
+        self.calibration_notice.setVisible(bool(message) and self._page in ("setup", "light", "print"))
+
     def printer_profile_id(self) -> str:
         return self._printer_profile_id
 
@@ -1476,6 +1508,7 @@ class ProcessSettingsPanel(QWidget):
         put("vial_width_px", self.output_res, "колба на экране")
         put("offset_x_px", self.offset_x, "сдвиг по X")
         put("offset_y_px", self.offset_y, "сдвиг по Y")
+        self._refresh_calibration_notice()
         return changed
 
     def canvas_geometry(self) -> CanvasGeometry:
@@ -1598,6 +1631,7 @@ class ProcessSettingsPanel(QWidget):
         con = self.projector_contrast.value()
         self.r_contrast.set_effect("0 — идеальный чёрный" if con <= 0
                                    else f"чёрный пиксель светит {f(100.0 / con, 2)} % от белого")
+        self._refresh_calibration_notice()
         irr = self.projector_irradiance.value()
         self.r_irr.set_effect("0 — время печати не считается" if irr <= 0 else "время печати считается из неё",
                               warn=irr <= 0)
@@ -1767,6 +1801,7 @@ class ProcessSettingsPanel(QWidget):
             return
         self._page = key
         self._stack.setCurrentWidget(self._pages[key])
+        self._refresh_calibration_notice()
         step, title = PAGES[key]
         self.step_label.setText(tr(step))
         self.title.setText(tr(title))

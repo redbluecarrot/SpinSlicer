@@ -17,6 +17,33 @@ _language = "ru"
 # Russian UI strings so applying the English layer does not alter the Russian
 # fallback or the public API.
 _EN: dict[str, str] = {
+    "Нет расчёта выдержки. Укажите облучённость проектора и поглощение смолы в настройках.":
+        "No exposure plan. Enter projector irradiance and resin absorption in Settings.",
+    "Выдержка не откалибрована. Напечатайте шкалу дозы в разделе «Смола».":
+        "Exposure is not calibrated. Print the dose ladder in Resin settings.",
+    "Выдержка расчётная. Для этих настроек нет подтверждённой калибровки по шкале дозы.":
+        "Estimated exposure. No dose ladder calibration is recorded for these settings.",
+    "Сгенерируйте шкалу и напечатайте её на полной яркости целыми оборотами. Если плана времени ещё нет, задайте обороты вручную. Запишите время от включения проекций до их выключения. После промывки выберите самый короткий уцелевший столбик.":
+        "Generate the ladder and print it at full brightness for whole turns. If no time is planned yet, set the turns manually. Record the time from projection on to off. After washing, select the shortest surviving pillar.",
+    "Фактическое время засветки шкалы, с":
+        "Measured ladder exposure time, s",
+    "Выберите результат промытой шкалы.": "Select the washed ladder result.",
+    "не введено":
+        "not entered",
+    "Настройки отличаются от шкалы. Сгенерируйте новую шкалу.":
+        "Settings differ from the ladder. Generate a new ladder.",
+    "Задайте облучённость и поглощение, затем пересчитайте шкалу.":
+        "Enter irradiance and absorption, then regenerate the ladder.",
+    "Введите измеренное время засветки.":
+        "Enter the measured exposure time.",
+    "Все столбики затвердели. Повторите пробу с меньшей выдержкой.":
+        "All pillars cured. Repeat with a shorter exposure.",
+    "Ни один столбик не затвердел. Повторите пробу с большей выдержкой.":
+        "No pillar cured. Repeat with a longer exposure.",
+    "Полученная доза вне диапазона настройки. Проверьте время и единицы.":
+        "Dose outside the supported range. Check the time and units.",
+    "Доза геля сохранена: {dose} мДж/см³. Рассчитайте свет для детали.":
+        "Gel dose saved: {dose} mJ/cm³. Compute the light for your part.",
     "Настройки процесса": "Process settings",
     "Настройки": "Settings",
     "Параметры фотополимера": "Photopolymer parameters",

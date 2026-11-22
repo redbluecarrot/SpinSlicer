@@ -548,8 +548,11 @@ class SlicerTab(QWidget):
         from spinslicer.calibration_dialog import CalibrationDialog
         panel = self._process_panel
         dialog = CalibrationDialog(QSettings(APP_ORG, APP_TITLE), self._start_calibration,
-                                   panel.gel_dose.value, panel.gel_dose.setValue, self)
+                                   panel.gel_dose.value, panel.gel_dose.setValue, self,
+                                   exposure_profile=panel.exposure_profile)
         dialog.exec()
+        panel._refresh_calibration_notice()
+        panel.settingsChanged.emit()
 
     def _start_calibration(self) -> None:
         from spinslicer.calibration import Ladder
@@ -565,7 +568,7 @@ class SlicerTab(QWidget):
                                 tr("Калибровка работает с физическим движком и круглой колбой."))
             return
         self._reset_virtual_print()
-        ladder = Ladder()
+        ladder = Ladder(exposure_profile=self._process_panel.exposure_profile())
         self._start_generation(ladder.mesh(), params, {"model_type": "calibration_ladder", "units": "mm"},
                                calibration=ladder)
 

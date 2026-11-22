@@ -37,6 +37,7 @@ class Ladder:
     levels: np.ndarray = field(default_factory=lambda: LEVELS.copy())
     radius_mm: float = RING_RADIUS_MM
     diameter_mm: float = PILLAR_DIAMETER_MM
+    exposure_profile: str = ""
 
     def centres(self) -> np.ndarray:
         a = 2 * np.pi * np.arange(PILLARS) / PILLARS
@@ -95,6 +96,7 @@ class Ladder:
             "heights_mm": [float(h) for h in self.heights()],
             "relative_dose": [d / ref for d in doses],
             "reference_dose": ref,
+            "exposure_profile": self.exposure_profile,
         }
 
 

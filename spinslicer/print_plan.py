@@ -51,9 +51,15 @@ def compute_print_plan(stats: dict[str, float], *, alpha_per_mm: float, irradian
     warnings: list[str] = plan["warnings"]
     revolution_s = num_frames / frame_rate_hz
     plan["revolution_s"] = revolution_s
-    if alpha_per_mm > 0 and irradiance_mw_cm2 > 0 and gel_dose_mj_cm3 > 0 and threshold > 0:
+    # Full turns give each frame 1/num_frames of the total light-on time.
+    dose_rate = 0.0
+    if alpha_per_mm > 0 and irradiance_mw_cm2 > 0 and voxel_pitch_mm > 0 and num_frames > 0:
         per_second = 1000.0 * alpha_per_mm * (irradiance_mw_cm2 / 100.0) * (detector_bin_mm / voxel_pitch_mm**2)
-        frame_time_s = gel_dose_mj_cm3 / (per_second * threshold)
+        dose_rate = per_second * threshold / num_frames
+    if dose_rate > 0:
+        plan["threshold_dose_rate_mj_cm3_s"] = dose_rate
+    if dose_rate > 0 and gel_dose_mj_cm3 > 0:
+        frame_time_s = gel_dose_mj_cm3 / (dose_rate * num_frames)
         revolutions = frame_time_s * frame_rate_hz
         plan.update(
             frame_exposure_total_s=frame_time_s,

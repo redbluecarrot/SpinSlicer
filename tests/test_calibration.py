@@ -43,3 +43,52 @@ def test_ladder_job_plans_increasing_pillar_doses(tmp_path):
     assert rel[-1] - rel[0] > 0.12
     assert "print_time_s" in plan and "virtual_print" not in plan
     assert "Калибровочная печать" in format_print_plan(plan)
+
+
+def test_measured_ladder_confirms_only_its_exposure_profile(tmp_path, monkeypatch):
+    from PyQt6.QtCore import QSettings
+    from PyQt6.QtWidgets import QApplication, QMessageBox
+
+    from spinslicer.calibration_dialog import SETTINGS_KEY, CalibrationDialog
+    from spinslicer.ui_panels import ProcessSettingsPanel
+    settings = QSettings(str(tmp_path / "profile.ini"), QSettings.Format.IniFormat)
+    monkeypatch.setattr("spinslicer.ui_panels.QSettings", lambda *args: settings)
+    app = QApplication.instance() or QApplication([])
+    panel = ProcessSettingsPanel()
+    panel.show_page("print")
+    panel.projector_irradiance.setValue(5)
+    panel.gel_dose.setValue(0)
+    profile = panel.exposure_profile()
+    plan = {"threshold_dose_rate_mj_cm3_s": 2, "calibration": {
+        "exposure_profile": profile, "relative_dose": list(np.linspace(0.88, 1.12, PILLARS))}}
+    path = tmp_path / "print_plan.json"
+    path.write_text(json.dumps(plan))
+    panel._settings.setValue(SETTINGS_KEY, str(path))
+    monkeypatch.setattr(QMessageBox, "information", lambda *args: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
+
+    def dialog():
+        return CalibrationDialog(panel._settings, lambda: None, panel.gel_dose.value,
+                                 panel.gel_dose.setValue, exposure_profile=panel.exposure_profile)
+
+    assert not panel.calibration_notice.isHidden()
+    form = dialog()
+    form.result_choice.setCurrentIndex(4)
+    form._apply()
+    assert not panel.exposure_confirmed()  # no measured time
+    form.seconds.setValue(50)
+    panel.projector_irradiance.setValue(6)
+    form._apply()
+    assert panel.gel_dose.value() == 0  # the open dialog belongs to a different setup
+    panel.projector_irradiance.setValue(5)
+    form._apply()
+    assert panel.gel_dose.value() == pytest.approx(98.5)
+    assert panel.exposure_confirmed() and panel.calibration_notice.isHidden()
+    panel.gel_dose.setValue(100)
+    assert not panel.exposure_confirmed()
+    form = dialog()
+    form.result_choice.setCurrentIndex(0)  # every pillar cured
+    form.seconds.setValue(50)
+    form._apply()
+    assert not panel.exposure_confirmed()
+    panel.close()

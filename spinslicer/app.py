@@ -534,8 +534,7 @@ class CALSlicerMainWindow(QMainWindow):
     def _refresh_nav(self) -> None:
         panel = self.settings_tab
         w, h = panel.screen_size()
-        gel = panel.gel_dose.value()
-        self.nav["setup"].set_sub(f"Ø {panel.vat_diameter_mm():.0f} мм · {w}×{h}" + (" · ✓" if gel > 0 else ""))
+        self.nav["setup"].set_sub(f"Ø {panel.vat_diameter_mm():.0f} мм · {w}×{h}" + (" · ✓" if panel.exposure_confirmed() else ""))
         has_model = self.slicer_tab._model_node is not None
         fits = self.slicer_tab.model_fit()[0] if has_model else False
         self.nav["model"].set_badge("1", has_model and fits)

@@ -36,6 +36,7 @@ def test_print_time_follows_absorbed_energy_balance():
     assert doubled["print_time_s"] == pytest.approx(2 * plan["print_time_s"])
     unknown = compute_print_plan(stats, gel_dose_mj_cm3=0.0, **common)
     assert "print_time_s" not in unknown and unknown["warnings"]
+    assert unknown["threshold_dose_rate_mj_cm3_s"] * plan["print_time_s"] == pytest.approx(50.0)
 
 
 def test_generation_writes_a_print_plan(tmp_path):
