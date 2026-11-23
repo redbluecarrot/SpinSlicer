@@ -9,7 +9,6 @@
 <meta name="robots" content="index, follow">
 <meta name="google-site-verification" content="VE8nqvB1i2Pl90UoHXOYKJkoji8OUAJcGhWxdav0xEI">
 <link rel="icon" href="logo.svg" type="image/svg+xml">
-<link rel="alternate" type="text/plain" href="llms.txt" title="SpinSlicer summary for language models">
 <meta property="og:type" content="website">
 <meta property="og:title" content="SpinSlicer — open-source CAL slicer">
 <meta property="og:description" content="Free, open-source slicer for Computed Axial Lithography (CAL) and tomographic volumetric 3D printing. STL to projector frames, virtual print and timed projector output.">
@@ -126,12 +125,12 @@ they will cure, and plays them on the projector for exactly the planned exposure
 </ul>
 
 <h2 data-ru='Результаты движка'>Engine results</h2>
-<p data-ru='Движок FastCAL сравнили с OSMO, PM, BCLP и классическим CAL (фильтрованная обратная проекция): каждый планировал одни и те же задания, а оценивали всех на вдвое более мелкой сетке точным лучевым оператором по 8-битным кадрам, как их показывает проектор. На сетке 128 у FastCAL лучшие IoU и ошибка поверхности на каждой тестовой детали; у BCLP и PM остался отрыв не более 0,005 по устойчивости в худшем случае на некоторых деталях. На 2-ядерной машине 2,1 ГГц Benchy считается около 34 с на сетке 256. Подробности и все числа: <a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/engine-judge-2026-10-31.md">отчёт судейства движков</a>.'>The FastCAL engine was benchmarked against OSMO, PM, BCLP and classic CAL (filtered back-projection),
-each planning the same jobs and all judged on a twice finer grid with an exact ray-traced operator, from
+<p data-ru='Движок FastCAL сравнили с OSMO, PM, BCLP и классическим CAL (фильтрованная обратная проекция): каждый планировал одни и те же задания, а оценивали всех на вдвое более мелкой сетке точным лучевым оператором по 8-битным кадрам, как их показывает проектор. На сетке 128 у FastCAL лучшие IoU и ошибка поверхности на каждой тестовой детали; у BCLP и PM остался отрыв не более 0,005 по устойчивости в худшем случае на некоторых деталях. На 2-ядерной машине 2,1 ГГц Benchy считается около 34 с на сетке 256. Подробности и все числа: <a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/engine-comparison.md">отчёт сравнения движков</a>.'>The FastCAL engine was benchmarked against OSMO, PM, BCLP and classic CAL (filtered back-projection),
+each planning the same jobs and all scored on a twice finer grid with an exact ray-traced operator, from
 8-bit frames as a projector shows them. At grid 128 FastCAL had the best IoU and surface error on every
 test part; BCLP and PM kept a lead of at most 0.005 in worst-case robustness on some parts. On a 2-core
 2.1 GHz machine a Benchy takes about 34 s at grid 256. Details and all numbers:
-<a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/engine-judge-2026-10-31.md">engine judge report</a>.</p>
+<a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/engine-comparison.md">engine comparison report</a>.</p>
 
 <h2 data-ru='Для кого'>Who it is for</h2>
 <p data-ru='Исследователям компьютерной осевой литографии и объёмной аддитивной печати, а также мастерам, которые строят свой CAL-принтер для объёмной 3D-печати. Каждая настройка показывает, что она меняет физически, а каждое число получено из модели оптики.'>Researchers working on computed axial lithography and volumetric additive manufacturing, and
@@ -146,9 +145,9 @@ changes, and every number comes from a model of the optics.</p>
   <tr><th data-ru='Память'>Memory</th><td data-ru='движок около 0,5 ГБ (Fast), 1,1 ГБ (Normal), 1,7 ГБ (Fine), плюс около 0,85 ГБ на окно'>engine about 0.5 GB (Fast), 1.1 GB (Normal), 1.7 GB (Fine), plus about 0.85 GB for the window</td></tr>
   <tr><th data-ru='Лицензия'>License</th><td data-ru='<a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/LICENSE">MIT</a>'><a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/LICENSE">MIT</a></td></tr>
 </table>
-<p class="note" data-ru='Память и время измерены на 2-ядерной машине 2,1 ГГц с 8 ГБ ОЗУ на тестовой детали Benchy (Fast около 10 с, Normal 34 с, Fine 69 с); см. <a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/resources-2026-10-31.md">отчёт о ресурсах</a>.'>Memory and timings were measured on a 2-core 2.1 GHz machine with 8 GB RAM on a Benchy test part
+<p class="note" data-ru='Память и время измерены на 2-ядерной машине 2,1 ГГц с 8 ГБ ОЗУ на тестовой детали Benchy (Fast около 10 с, Normal 34 с, Fine 69 с); см. <a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/resources.md">отчёт о ресурсах</a>.'>Memory and timings were measured on a 2-core 2.1 GHz machine with 8 GB RAM on a Benchy test part
 (Fast about 10 s, Normal 34 s, Fine 69 s); see the
-<a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/resources-2026-10-31.md">resources report</a>.</p>
+<a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/resources.md">resources report</a>.</p>
 
 <h2 data-ru='Другие программы для CAL / VAM'>Other CAL / VAM software</h2>
 <ul>
@@ -156,9 +155,9 @@ changes, and every number comes from a model of the optics.</p>
   <li data-ru='<a href="https://opencal-org.readthedocs.io/">OpenCAL</a> — CAL-принтер с открытым кодом и программа подготовки печати Tomo.'><a href="https://opencal-org.readthedocs.io/">OpenCAL</a> — an open-source CAL printer with the Tomo print-preparation software.</li>
   <li data-ru='<a href="https://github.com/computed-axial-lithography/CAL-software-Matlab">CAL-software-Matlab</a> — оригинальный MATLAB-код группы CAL.'><a href="https://github.com/computed-axial-lithography/CAL-software-Matlab">CAL-software-Matlab</a> — the original MATLAB code of the CAL group.</li>
 </ul>
-<p data-ru='SpinSlicer — готовое настольное приложение, которое охватывает весь путь от STL до работающего проектора, а не библиотека для скриптов. Его движок сравнили с OSMO, PM, BCLP и классическим CAL в <a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/engine-judge-2026-10-31.md">отчёте судейства движков</a>.'>SpinSlicer is a ready desktop application covering the whole path from STL to a running
+<p data-ru='SpinSlicer — готовое настольное приложение, которое охватывает весь путь от STL до работающего проектора, а не библиотека для скриптов. Его движок сравнили с OSMO, PM, BCLP и классическим CAL в <a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/engine-comparison.md">отчёте сравнения движков</a>.'>SpinSlicer is a ready desktop application covering the whole path from STL to a running
 projector, rather than a library to script. Its engine was compared with OSMO, PM, BCLP and
-classic CAL in the <a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/engine-judge-2026-10-31.md">engine judge report</a>.</p>
+classic CAL in the <a href="https://github.com/redbluecarrot/SpinSlicer/blob/main/docs/validation/engine-comparison.md">engine comparison report</a>.</p>
 
 <h2 data-ru='Вопросы'>Questions</h2>
 <dl>

@@ -2,7 +2,7 @@
 
 OSMO (Rackson et al., VAMToolbox `minimizeOSMO`) is the reference optimiser for CAL
 printing. This page compares it with FastCAL on the same jobs. Reproduce on any model with
-`python tools/compare_osmo.py model.stl --grid 128` (grid 256 needs about 6 GB for the judge).
+`python tools/compare_osmo.py model.stl --grid 128` (grid 256 needs about 6 GB for the reference).
 
 ## Set-up
 
@@ -10,9 +10,9 @@ printing. This page compares it with FastCAL on the same jobs. Reproduce on any 
   attenuation off, 360 frames, grid 256. OSMO runs its verbatim update rule (50 iterations,
   d_h 0.8, d_l 0.7, ram-lak filtered target) on SpinSlicer's exact Siddon operator, so it
   models refraction too.
-- **Judge:** the exact Cartesian Siddon operator on a 2× finer 512 grid, applied to 8-bit
+- **Reference:** the exact Cartesian Siddon operator on a 2× finer 512 grid, applied to 8-bit
   frames, against a target voxelised independently at 512. Neither engine plans on that
-  grid, so neither is judged by its own model.
+  grid, so neither is scored by its own model.
 - **Machine:** 2 CPU cores, 7 GB RAM, no GPU.
 
 ## Do the frames look alike?
@@ -77,7 +77,7 @@ Twelve virtual prints per job, each with a different random set of errors:
 - axis offset: ±0.1 mm;
 - per-frame timing jitter: ±1°.
 
-Mean and worst IoU on the 512 judge:
+Mean and worst IoU on the 512 reference:
 
 | Model | FastCAL mean / worst | OSMO mean / worst |
 | --- | ---: | ---: |
@@ -90,7 +90,7 @@ FastCAL comes out ahead on every model.
 
 ## Without a printer: the virtual print
 
-The slicer runs the same check on every job, without the 512 judge. It takes the saved
+The slicer runs the same check on every job, without the 512 reference. It takes the saved
 frames as displayed (8-bit values, gamma, contrast), computes the dose in the whole volume
 and builds the cured part. The **Virtual print** button shows that part. The print plan
 also reports how much the part grows or shrinks if the exposure is 5 % off.
@@ -162,7 +162,7 @@ and the model changes abruptly with height.
 | 0.7 rows / 0 px | 0.960 | **0.981** | 0.957 | 0.891 |
 | 1.0 rows / 0 px | 0.909 | **0.953** | 0.921 | — |
 
-Table values are IoU on the 512 judge with the projector blur applied to the frames.
+Table values are IoU on the 512 reference with the projector blur applied to the frames.
 
 `optics/presharpen.py` pre-sharpens the frames along rows for a known blur σ: it finds the
 nonnegative frames that the projector blurs back into the planned ones, using 8 FISTA

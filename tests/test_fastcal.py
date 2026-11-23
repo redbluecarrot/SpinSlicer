@@ -172,7 +172,7 @@ def test_linear_pixel_profile_equals_hat_weighted_fine_rays():
 def test_half_covered_face_layer_is_solved_not_mixed_from_neighbours():
     """A top or bottom face inside a layer (coverage 0.5) between a full and an empty layer
     must get its own frames. The 50/50 mix of the neighbours' frames matches it as a target
-    but gives half the dose, and the face layer would not cure (found by tools/engine_judge.py)."""
+    but gives half the dose, and the face layer would not cure (found by tools/engine_compare.py)."""
     angles = np.linspace(0, 2 * np.pi, NT, endpoint=False)
     part = _target()
     layers = [0.0] * 3 + [0.5] + [1.0] * 13 + [0.5] + [0.0] * 3      # a slab with faces mid-layer

@@ -4,7 +4,7 @@
 
 | Name | What it is |
 | --- | --- |
-| FastCAL | `optics/fastcal.py`: rotation-symmetric (block-circulant) operator, band objective, projected L-BFGS, coarse-to-fine Z. Run with `LEGACY_OPTICS` so its physics equals the judge's. |
+| FastCAL | `optics/fastcal.py`: rotation-symmetric (block-circulant) operator, band objective, projected L-BFGS, coarse-to-fine Z. Run with `LEGACY_OPTICS` so its physics equals the reference's. |
 | SIRT economy / maximum | The sparse-matrix SIRT of v0.3.2, as the economy (1 thread, lean matrix) and maximum (all cores, C++) compute modes of the v0.4.0 fork. Both give identical frames. The GPU mode (Taichi) runs the same arithmetic on a GPU and was not available in the test machine. |
 | SIRT + dose window | Maximum mode plus 8 sigmoid "dose window" steps. |
 | OSMO | VAMToolbox `minimizeOSMO`, verbatim update rule and defaults (50 iterations, d_h 0.8, d_l 0.7, ram-lak target filter), with SpinSlicer's exact sparse Siddon operator (refraction included) in place of ASTRA. |
@@ -14,9 +14,9 @@ with `voxelizer.py`; a synthetic stress volume (gear, cross, 0.6 mm rings, pins 
 hollow box) whose shape changes every 9 layers, 90 layers. 360 frames, vial 60/56 mm.
 `imm` = immersion bath (n 1.45), `air` = vial in air.
 
-Judge: the exact Cartesian Siddon operator on a **2× finer grid (512)**, applied to 8-bit
+Reference: the exact Cartesian Siddon operator on a **2× finer grid (512)**, applied to 8-bit
 frames, against a 512 target sliced independently. No engine optimises on this grid, so no
-engine is judged by its own model. Machine: 2 CPU cores, 7 GB RAM, no GPU.
+engine is scored by its own model. Machine: 2 CPU cores, 7 GB RAM, no GPU.
 
 ## Results
 
@@ -54,7 +54,7 @@ VER (VAMToolbox): fraction of void voxels at or above the dimmest gel voxel.
 
 ## Round 2 — FastCAL v2 (same day)
 
-Changes, each kept only if the 512 judge agreed:
+Changes, each kept only if the 512 reference agreed:
 
 - **Two-grid start.** Layers solved from scratch are first solved at N/2 (a quarter of the
   work), the frames are upsampled and rescaled, then 8 iterations at full N finish them.
@@ -70,7 +70,7 @@ Changes, each kept only if the 512 judge agreed:
 - **Preflight** now counts FastCAL's real footprint, so grids 384 and 512 are allowed on a
   round vial (the UI slider goes to 512).
 
-### Quality, 512 judge
+### Quality, 512 reference
 
 | Case | Engine | IoU | Wrong voxels | Exposure window | VER | Strict PW |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -138,7 +138,7 @@ Frame cleanliness (mean change between neighbouring angles, relative to the mean
 | Benchy, imm | 0.288 | **0.062** | 0.075 | 0.021 |
 | Benchy, app PNG frames (air) | 0.138 | **0.042** | — | — |
 
-Quality, 512 judge:
+Quality, 512 reference:
 
 | Part | Engine | IoU | Wrong voxels | Window | VER | Time |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -182,8 +182,8 @@ Benchy, no extra peak memory.
 The window-centre exposure over-cured the air-vial Benchy by 6 % of its volume; the
 virtual print moves the recommended time 5 % lower. The virtual print uses the planning
 model, so it checks the export chain and the dose plan, not the model itself; the model was
-checked against the independent 512 judge above.
+checked against the independent 512 reference above.
 
 Detector-direction smoothing was retried with an edge-preserving (Huber/TV) penalty to
-remove the remaining thin vertical stripes: −0.05 to −0.6 % IoU on the 512 judge, so the
+remove the remaining thin vertical stripes: −0.05 to −0.6 % IoU on the 512 reference, so the
 stripes stay. They are how the frames make sharp dose edges.

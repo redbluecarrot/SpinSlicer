@@ -1,24 +1,24 @@
-# Engine judge: FastCAL against OSMO, PM, BCLP and classic CAL (2026-10-31)
+# Engine comparison: FastCAL against OSMO, PM, BCLP and classic CAL (2026-10-31)
 
-All engines plan the same jobs and are judged the same way, by a model none of them planned
-with. Script: `tools/engine_judge.py` (every number below comes from it; reproduce with
-`python tools/engine_judge.py --cases nut,benchy,restarget,nut_air,nut_absorbing --grid 128 --mc 8`).
+All engines plan the same jobs and are scored the same way, by a model none of them planned
+with. Script: `tools/engine_compare.py` (every number below comes from it; reproduce with
+`python tools/engine_compare.py --cases nut,benchy,restarget,nut_air,nut_absorbing --grid 128 --mc 8`).
 
-## How the judging works
+## How the scoring works
 
 - **Same physics:** refraction through a 60/56 mm vial (immersion bath n = 1.45 or air),
   Beer–Lambert attenuation where stated, 360 equally spaced angles. OSMO, PM, BCLP and FBP
   plan on SpinSlicer's exact sparse Siddon operator; FastCAL on its own rotation-symmetric
-  operator, with the physics the judge models (linear pixel profile, no Fresnel, no smear).
+  operator, with the physics the reference model (linear pixel profile, no Fresnel, no smear).
 - **Same information:** the competitors use a binary target, so FastCAL is shown both with
   the sub-voxel coverage the app uses and with that binary target.
 - **Competitors as published:** VAMToolbox update rules verbatim — OSMO (Rackson 2021,
   50 iterations, d_h 0.8, d_l 0.7, ram-lak start), PM (Bhattacharya 2021, L1 penalty,
   L-BFGS-B with 0 ≤ b ≤ 1, 50 iterations), BCLP (Li 2024, B 25, ε 0.1, 200 iterations at its
   best step), FBP (ramp-filtered projections, negatives clipped: the original CAL start).
-- **Independent judge:** a 2x finer grid (256 for planning grid 128), voxelised separately
+- **Independent reference:** a 2x finer grid (256 for planning grid 128), voxelised separately
   from the mesh; the exact Siddon operator at that grid; frames quantised to 8 bits and
-  upsampled linearly to the judge's pixel pitch, as a projector shows them. Each layer is a
+  upsampled linearly to the reference pixel pitch, as a projector shows them. Each layer is a
   section through the layer centre, as the slicer voxelises (a projector row lights its
   layer evenly in height).
 - **Metrics:** IoU at the best exposure; distance between the cured and the true surface;
@@ -28,7 +28,7 @@ with. Script: `tools/engine_judge.py` (every number below comes from it; reprodu
   axis offset ±0.1 mm, frame timing jitter ±1°, the same 8 machines for every engine.
 - **Machine:** 2 CPU cores at 2.1 GHz, no GPU. Times are planning only.
 
-## What the judge found in FastCAL, and what changed
+## What the comparison changed in FastCAL
 
 1. **Face layers did not cure (bug, fixed).** To save time, a layer that looks like a mix of
    its neighbours gets their mixed frames instead of its own solution. The test compared the
@@ -78,7 +78,7 @@ with. Script: `tools/engine_judge.py` (every number below comes from it; reprodu
    robustness on Benchy, 0.912 → 0.904 / 0.899, and raised the target's surface error).
    Twice the iterations gains +0.002 IoU at 2x time.
 
-## Results before items 2–3 (planning grid 128, judge 256; FastCAL with the fix, one bin per voxel)
+## Results before items 2–3 (planning grid 128, reference 256; FastCAL with the fix, one bin per voxel)
 
 ### Threaded nut, immersion bath (51 layers)
 
@@ -135,7 +135,7 @@ with. Script: `tools/engine_judge.py` (every number below comes from it; reprodu
 | BCLP 200 it | 14.1 s | 0.9358 | 0.146 / 0.234 mm | +4.4 % | 0.9277 / 0.9161 | 1 / 0.6 / 0.6 mm |
 | FBP (classic CAL) | 0.1 s | 0.8972 | 0.280 / 0.524 mm | -14.9 % | 0.8672 / 0.8486 | 1.5 / 0.6 / 0.6 mm |
 
-## Reading the tables honestly
+## Reading the tables
 
 - FastCAL has the best IoU on every job, the best surface error on four of five and the best
   dose window on four of five; it plans 5–40x faster than OSMO, BCLP and PM on this CPU.
@@ -155,5 +155,5 @@ with. Script: `tools/engine_judge.py` (every number below comes from it; reprodu
 ## Superseded
 
 `docs/validation/fastcal-vs-osmo.md` (2026-10-30) gave FastCAL sub-voxel coverage while the
-other engines had a binary target, ran the competitors only at default settings and judged
+other engines had a binary target, ran the competitors only at default settings and scored
 nearest-neighbour upsampled frames; its margins were larger than the ones above.

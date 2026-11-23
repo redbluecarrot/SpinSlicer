@@ -123,7 +123,7 @@ FastCAL 引擎追踪经圆形小瓶（空气中或浸没浴中）按斯涅尔定
 
 预览会根据导出的 PNG 灰度值重建，并在拟合统一缩放后报告相对剂量形状 RMSE。
 这不是经过校准的固化预测。散射、材料固化响应和硬件绝对剂量都需要额外校准。
-参见[模型与可复现检查](docs/validation/engine-judge-2026-10-31.md)。
+参见[模型与可复现检查](docs/validation/engine-comparison.md)。
 
 ## 输出格式
 

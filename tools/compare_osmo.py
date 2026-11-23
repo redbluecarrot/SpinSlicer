@@ -1,4 +1,4 @@
-"""FastCAL vs OSMO vs BCLP, head to head, judged by none of the engines' own models.
+"""FastCAL vs OSMO vs BCLP, head to head, scored by none of the engines' own models.
 
   python tools/compare_osmo.py                     # built-in threaded nut, grid 128, immersion
   python tools/compare_osmo.py model.stl --grid 256 --air --scale 0.75
@@ -14,13 +14,13 @@ no extras: LEGACY_OPTICS, which is what the exact sparse operator models):
     eps 0.1, p 2, q 1, projected gradient descent from a ram-lak start), 50 iterations
     with step 0.01 * (grid/256)^2 (the best fixed step found), on the same exact operator.
 
-Judge: the exact Cartesian Siddon operator on a 2x finer grid, applied to 8-bit frames,
+Reference: the exact Cartesian Siddon operator on a 2x finer grid, applied to 8-bit frames,
 against a target voxelised independently at that resolution. Reported per engine:
 time, IoU and wrong voxels at the best single exposure, the robust exposure window,
 VAMToolbox VER, and the same worst-voxel numbers away from partial edge voxels ("core").
 Frames are also compared angle by angle (correlation), to show how alike they are.
 
-The 2x judge grid needs memory: about 1 GB at --grid 128, 6+ GB at --grid 256.
+The 2x reference grid needs memory: about 1 GB at --grid 128, 6+ GB at --grid 256.
 """
 from __future__ import annotations
 

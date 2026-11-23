@@ -58,8 +58,8 @@ See the [release notes](docs/releases/) for what changed in each version.
   per-frequency systems. Refraction (Snell), attenuation (Beer–Lambert), Fresnel
   losses, the projector's pixel profile and cone of rays (throw ratio) and the
   rotation during a frame are all in the model. Typical parts take seconds to a
-  minute, not hours ([benchmarks](docs/validation/resources-2026-10-31.md),
-  [comparison with OSMO, PM, BCLP and classic CAL](docs/validation/engine-judge-2026-10-31.md)).
+  minute, not hours ([benchmarks](docs/validation/resources.md),
+  [comparison with OSMO, PM, BCLP and classic CAL](docs/validation/engine-comparison.md)).
 - **Virtual print:** the frames as the projector will really show them (8-bit,
   gamma, contrast, row blur) are turned back into dose; the cured part is shown in
   3D next to the model, with the match (IoU) and the exposure margin.
@@ -157,7 +157,7 @@ exposure calibration print is the way to pin it down for a new resin.
 ## Performance
 
 Measured on purpose on a weak machine (2 cores at 2.1 GHz, no GPU); a typical
-desktop CPU is faster. Details: [resources report](docs/validation/resources-2026-10-31.md).
+desktop CPU is faster. Details: [resources report](docs/validation/resources.md).
 
 | Quality | Frames | Time | Peak RAM (compute) |
 | --- | --- | --- | --- |
@@ -295,7 +295,7 @@ SpinSlicer is one of a few open tools for computed axial lithography:
 
 - [VAMToolbox](https://github.com/computed-axial-lithography/VAMToolbox) — a Python
   library for VAM projection optimization (including the OSMO and BCLP methods that
-  SpinSlicer's [engine judge](docs/validation/engine-judge-2026-10-31.md) compares against).
+  SpinSlicer's [engine comparison](docs/validation/engine-comparison.md) compares against).
 - [OpenCAL](https://opencal-org.readthedocs.io/) — an open-source CAL printer with the
   Tomo print-preparation software.
 - [CAL-software-Matlab](https://github.com/computed-axial-lithography/CAL-software-Matlab) —

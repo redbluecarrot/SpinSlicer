@@ -1542,7 +1542,7 @@ class ProcessSettingsPanel(QWidget):
     def _compute_estimate_s(self, grid: int, frames: int) -> float:
         """Compute time on an ordinary 4-core computer.
 
-        Fitted to benchmarks (docs/validation/resources-2026-10-31.md): the engine
+        Fitted to benchmarks (docs/validation/resources.md): the engine
         solves one layer per projector row, so time grows with the part's height,
         roughly with grid² and with frames^0.65; a 2-core 2.1 GHz VM takes
         3 s + 0.03 s × layers × (grid/256)² × (frames/360)^0.65, a typical desktop ~0.6 of that.

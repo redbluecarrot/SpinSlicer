@@ -1,24 +1,24 @@
-"""Engine judge: plan the same job with several CAL engines and judge them all the same way.
+"""Engine comparison: plan the same job with several CAL engines and judge them all the same way.
 
-  python tools/engine_judge.py --cases nut,benchy,restarget --engines fastcal,fastcal_bin,osmo,pm,bclp,fbp
-  python tools/engine_judge.py --cases nut --grid 128 --mc 8 --out results.json
+  python tools/engine_compare.py --cases nut,benchy,restarget --engines fastcal,fastcal_bin,osmo,pm,bclp,fbp
+  python tools/engine_compare.py --cases nut --grid 128 --mc 8 --out results.json
 
 Fairness rules (each one closes a bias found in the older tools/compare_osmo.py):
 
 * Same physics for everyone: refraction through the vial wall and the bath (or air),
   Beer–Lambert attenuation, 360 equally spaced angles. The Siddon-based engines (OSMO,
   PM, BCLP, FBP) plan on SpinSlicer's exact sparse operator; FastCAL on its own
-  rotation-symmetric operator. FastCAL is run with the physics the judge models
+  rotation-symmetric operator. FastCAL is run with the physics the reference model
   (linear pixel profile; no Fresnel, no rotation smear), nothing more.
-* Same information: OSMO/PM/BCLP/FBP need a binary target, so FastCAL is judged both
+* Same information: OSMO/PM/BCLP/FBP need a binary target, so FastCAL is scored both
   with the sub-voxel coverage the app uses ("fastcal") and with the same binary target
   ("fastcal_bin").
 * Competitors at their best: VAMToolbox update rules verbatim, plus sweeps of their
-  settings (``--tune``) with the best result kept — chosen on the judge itself, which
+  settings (``--tune``) with the best result kept — chosen on the reference itself, which
   favours them, not us.
 * Independent judge: a 2x finer voxel grid voxelised separately from the mesh, the exact
   Siddon operator at that grid (ray positions and voxels the planners never saw), frames
-  quantised to 8 bits per engine and upsampled linearly to the judge's detector pitch,
+  quantised to 8 bits per engine and upsampled linearly to the reference detector pitch,
   as a projector shows them.
 
 Metrics per engine and case:
@@ -292,7 +292,7 @@ def run_pm(target: np.ndarray, op: Siddon, n_iter: int = 50, d_h: float = 0.8, d
 
 # ----------------------------------------------------------------------------- judge
 def displayed(frames: np.ndarray, n_fine: int) -> np.ndarray:
-    """8-bit frames upsampled linearly to the judge's detector pitch: [z, s_fine, angle]."""
+    """8-bit frames upsampled linearly to the reference detector pitch: [z, s_fine, angle]."""
     f = np.rint(np.clip(frames / max(float(frames.max()), 1e-30), 0, 1) * 255).astype(np.float32) / 255
     n = f.shape[1]
     u = np.clip((np.arange(n_fine) + 0.5) * n / n_fine - 0.5, 0, n - 1)

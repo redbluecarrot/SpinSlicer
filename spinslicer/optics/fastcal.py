@@ -58,11 +58,10 @@ DEFAULT_SCHEDULE = ((16, 30), (8, 10), (4, 6), (2, 4), (1, 3))
 
 
 BATCH_LAYERS = 24
-# Thin-feature awareness (FastVialEngine._thin_features). Chosen with tools/engine_judge.py at
-# grid 128, judge 256 (docs/validation/engine-judge-2026-10-31.md): on the resolution target
-# surface error 0.172 -> 0.081 mm, worst robust IoU 0.888 -> 0.911, 0.8 mm pins and holes print;
-# Benchy and the nut unchanged. Boost 6 lost 0.003 IoU on Benchy; snapping thin solids cost
-# worst-case robustness.
+# Thin-feature awareness (FastVialEngine._thin_features): at grid 128 this took the resolution
+# target from 0.172 to 0.081 mm of surface error and from 0.888 to 0.911 worst-case robust IoU,
+# with 0.8 mm pins and holes printing; Benchy and the nut did not move. The weights matter:
+# a boost of 6 cost 0.003 IoU on Benchy, and snapping thin solids dropped worst-case robustness.
 THIN_BOOST = 3.0
 THIN_RADIUS = 2.5          # voxels
 SNAP_THIN_VOID = True
@@ -74,9 +73,9 @@ def detector_bins(grid_res: int, output_res: int) -> int:
 
     The projector shows ``output_res`` pixels across the vial, far finer than the voxels.
     With one bin per voxel the linear pixel profile spreads every bin's light over two
-    voxels; with more bins the dose can turn sharper between voxel centres. Measured with
-    tools/engine_judge.py at grid 128 with 2 bins per voxel (judge 256, 2026-10-31): higher
-    IoU, lower surface error and better mean robustness on all four test jobs. The cost
+    voxels; with more bins the dose can turn sharper between voxel centres. At grid 128 with
+    2 bins per voxel, against a 256 reference grid, this gave higher IoU, lower surface error
+    and better mean robustness on all four test jobs. The cost
     grows with the bins (2 bins: 1.5-2.2x the time), so per quality setting:
       grid <= 128 ("Fast", a quick preview): 1 bin per voxel;
       finer grids ("Normal", "Fine"): 1.5 bins per voxel, at most 576.
@@ -86,17 +85,6 @@ def detector_bins(grid_res: int, output_res: int) -> int:
         return grid
     bins = min(int(round(1.5 * grid)), max(int(output_res), grid), 576)
     return int(max(grid, bins - bins % 2))
-
-
-# Thin-feature awareness (FastVialEngine._thin_features). Chosen with tools/engine_judge.py at
-# grid 128, judge 256 (docs/validation/engine-judge-2026-10-31.md): on the resolution target
-# surface error 0.172 -> 0.081 mm, worst robust IoU 0.888 -> 0.911, 0.8 mm pins and holes print;
-# Benchy and the nut unchanged. Boost 6 lost 0.003 IoU on Benchy; snapping thin solids cost
-# worst-case robustness.
-THIN_BOOST = 3.0
-THIN_RADIUS = 2.5          # voxels
-SNAP_THIN_VOID = True
-SNAP_THIN_SOLID = False
 
 
 # ------------------------------------------------------------------ threads
@@ -1101,7 +1089,7 @@ class FastVialEngine:
 
         `cancelled` is called between batches and may raise to abort.
         Frames are smoothed along the angle (smooth_theta, see band_pqn) unless the
-        caller overrides it: no flicker, and on the 512 judge equal or better quality.
+        caller overrides it: no flicker, and on the 512 reference equal or better quality.
         """
         band.setdefault("smooth_theta", 0.03)
         thin_cfg = {k: band.pop(k) for k in ("thin_boost", "thin_radius", "snap_void", "snap_solid") if k in band}

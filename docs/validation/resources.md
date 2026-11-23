@@ -13,7 +13,7 @@ event-loop delays during a compute). The test parts are a 3DBenchy scaled to the
 ## The compute (child process)
 
 > Update: after the engine quality changes of 2026-10-31 (finer detector bins, thin-feature
-> awareness, see [engine judge](engine-judge-2026-10-31.md)) the same Benchy takes 34 s and
+> awareness, see [engine comparison](engine-comparison.md)) the same Benchy takes 34 s and
 > 1.1 GB at grid 256, 69 s and 1.7 GB at grid 384; the table below is the speed work alone.
 
 The engine runs in its own process at a lower priority (`nice 8`), so the window always gets the CPU

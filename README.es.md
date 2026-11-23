@@ -138,7 +138,7 @@ informa del RMSE de forma de la dosis relativa tras ajustar una escala común.
 No es una predicción de curado calibrada. La
 dispersión, la respuesta de curado del material y la dosis absoluta del hardware
 requieren calibración adicional. Consulta el [modelo y las comprobaciones
-reproducibles](docs/validation/engine-judge-2026-10-31.md).
+reproducibles](docs/validation/engine-comparison.md).
 
 ## Formato de salida
 
