@@ -27,52 +27,38 @@
 </p>
 
 
-SpinSlicer is a free, open-source (MIT) desktop slicer for **Computed Axial
-Lithography (CAL)**, also called tomographic volumetric additive manufacturing
-(VAM): a vial of resin turns in front of a projector, and the light from
-hundreds of angles adds up to cure the whole part at once. SpinSlicer computes
-those projector frames from an STL file, shows what they will cure, and plays
-them on the projector for exactly the planned exposure.
+SpinSlicer prepares STL models for **Computed Axial Lithography (CAL)**, a form of
+tomographic volumetric additive manufacturing (VAM). A projector exposes the resin
+from hundreds of angles as the vial turns. The accumulated light cures the part
+throughout its volume. SpinSlicer computes the frames, previews the cured shape and
+plays the frames for the planned exposure.
 
-It is built for both CAL researchers and people building their own volumetric
-3D printer: every setting shows what it physically changes, and every number
-comes from a model of the optics, not from a rule of thumb. It runs on Windows
-and Linux, with ready installers on the [Releases page](https://github.com/redbluecarrot/SpinSlicer/releases).
-
-**In short:** STL in → optimized projector frames out (PNG or MP4) → virtual print
-of the cured part → timed output on the projector. Engine: FastCAL (exact optics
-of a round vial in air or in an immersion bath, all CPU cores, pure Python).
-
-
-If SpinSlicer is useful to you, a ⭐ on GitHub helps other CAL builders find it.
+The app is open source (MIT) and runs on Windows and Linux. Installers and portable
+builds are on the [Releases page](https://github.com/redbluecarrot/SpinSlicer/releases).
 
 ## Features
 
 See the [release notes](docs/releases/) for what changed in each version.
 
-- **Three steps:** *Model* (load, place and check the STL), *Light* (compute the
-  frames), *Print* (show them on the projector, save an MP4 or PNG frames).
-  The printer itself is described once under *Printer*.
 - **FastCAL engine:** the round vial makes every projection angle optically the
   same, so rays are traced for one angle and the problem splits into small
   per-frequency systems. Refraction (Snell), attenuation (Beer–Lambert), Fresnel
   losses, the projector's pixel profile and cone of rays (throw ratio) and the
-  rotation during a frame are all in the model. Typical parts take seconds to a
-  minute, not hours ([benchmarks](docs/validation/resources.md),
-  [comparison with OSMO, PM, BCLP and classic CAL](docs/validation/engine-comparison.md)).
+  rotation during a frame are all in the model. Typical runs finish in seconds to about
+  a minute. See the [benchmarks](docs/validation/resources.md) and the
+  [comparison with OSMO, PM, BCLP and classic CAL](docs/validation/engine-comparison.md).
 - **Virtual print:** the frames as the projector will really show them (8-bit,
   gamma, contrast, row blur) are turned back into dose; the cured part is shown in
   3D next to the model, with the match (IoU) and the exposure margin.
 - **Print plan:** print time and number of turns from the resin's gel dose,
   absorption and the projector's irradiance; exposure calibration print for a new resin.
-- **Dose card:** the light dose in the middle layer and what cures at the chosen
-  exposure; its slider is the print exposure.
-- **Projector output, ready to print:** frames placed 1:1 on the projector's
-  native screen (no stretching), one frame row per layer, the frame shown chosen
-  from the clock (no drift against the turning vial), frames held in memory, live
-  brightness, and an automatic stop when the planned dose is delivered.
-- **Smooth on modest hardware:** the computation runs in its own process at low
-  priority and uses all CPU cores; the window stays responsive and uses no CPU when idle.
+- **Dose card:** shows which areas in the middle layer would cure. Use the slider
+  to adjust the print exposure and see how the predicted shape changes.
+- **Projector output:** frames are held in memory and shown at native resolution,
+  with one pixel row per layer. The app selects frames by elapsed time, lets you
+  adjust brightness and stops the projector after the planned exposure.
+- **Background computation:** the engine uses all CPU cores in a low-priority process,
+  so you can keep using the app while it computes.
 - **English and Russian**, day and night themes.
 
 ## Workflow
@@ -81,8 +67,9 @@ See the [release notes](docs/releases/) for what changed in each version.
    throw ratio, gamma and irradiance; resin absorption and gel dose.
 2. **Model** — drop an STL on the scene; move, rotate and scale it. Parts that do
    not fit the printable zone are flagged before anything is computed.
-3. **Light** — pick the quality (grid 128 / 256 / 384) and compute. A mini-game
-   keeps you company meanwhile. Check the virtual print and the exposure margin.
+3. **Light** — pick a grid size (128 / 256 / 384) and compute the frames. Check the
+   predicted cured shape, exposure range and warnings. The mini-game sits below
+   the progress indicator during the calculation.
 4. **Print** — check the vial alignment pattern on the projector, set the exposure
    on the dose card and press *Show on projector*. The projector stops by itself.
 
@@ -93,19 +80,19 @@ See the [release notes](docs/releases/) for what changed in each version.
 Download pre-built binaries directly from [Releases](https://github.com/redbluecarrot/SpinSlicer/releases):
 
 - **Windows 10 / 11:**
-  - **Installer:** Download and run `SpinSlicer-Setup-0.8.2.exe`
+  - **Installer:** Download and run `SpinSlicer-Setup-0.8.3.exe`
   - **Portable:** Download `SpinSlicer-windows-x64.zip`, extract and run `SpinSlicer.exe`
 - **Arch Linux / Manjaro:**
   ```bash
-  sudo pacman -U SpinSlicer-0.8.2-1-x86_64.pkg.tar.zst
+  sudo pacman -U SpinSlicer-0.8.3-1-x86_64.pkg.tar.zst
   ```
 - **Ubuntu / Debian / Mint:**
   ```bash
-  sudo apt install ./SpinSlicer-0.8.2-amd64.deb
+  sudo apt install ./SpinSlicer-0.8.3-amd64.deb
   ```
 - **Fedora / RHEL / openSUSE:**
   ```bash
-  sudo dnf install ./SpinSlicer-0.8.2-1.x86_64.rpm
+  sudo dnf install ./SpinSlicer-0.8.3-1.x86_64.rpm
   ```
 - **Generic Linux Portable:**
   ```bash
@@ -156,8 +143,8 @@ exposure calibration print is the way to pin it down for a new resin.
 
 ## Performance
 
-Measured on purpose on a weak machine (2 cores at 2.1 GHz, no GPU); a typical
-desktop CPU is faster. Details: [resources report](docs/validation/resources.md).
+These benchmarks ran on two 2.1 GHz cores without a GPU. The
+[resources report](docs/validation/resources.md) describes the setup.
 
 | Quality | Frames | Time | Peak RAM (compute) |
 | --- | --- | --- | --- |
@@ -194,26 +181,26 @@ A run is published only after every PNG and the metadata pass validation.
 
 ## Printing on a SpinPrinter
 
-**Connect once, under Settings → Printer.** "find on the network" looks for `_spinprinter._tcp`
-over mDNS (needs the optional `pip install zeroconf`) and checks `spinslicer.local`; "enter
-address" takes an IP or a name such as `192.168.1.40`. **Connect** reads the printer's profile
-(`GET /api/printer`: projector resolution and irradiance, vial diameter and wall, centre
-calibration) into the settings and says what came from the printer; the slicer reconnects to the
-same printer at the next start. Changed the vial or the calibration here? **write to the
-printer** shows what will change on the printer and stores it there (`POST /api/printer`,
-`POST /api/calibration`): the printer stays the place where its settings live.
+In **Settings → Printer**, use **Find on the network** to discover printers via mDNS
+(`_spinprinter._tcp`, optional dependency `pip install zeroconf`). Discovery also checks
+`spinprinter.local` and the older `spinslicer.local` address. You can enter a hostname or IP
+such as `192.168.1.40` manually.
+
+**Connect** reads the projector resolution and irradiance, vial dimensions and centre calibration
+from the printer (`GET /api/printer`). SpinSlicer reconnects to the same printer on the next launch.
+To save changes to the printer, use **Write to printer** and review the changes before confirming
+(`POST /api/printer`, `POST /api/calibration`).
 
 **On the Print page:**
 
 - **Print** packs the `.spin`, uploads it (`PUT /api/files/<name>.spin`) and asks the printer to
   print it (`POST /api/print` with `"confirm": true`). The printer does not start by itself: its
   screen asks "Print?", and a push of the joystick there starts it (the vial has to be in place).
-  The slicer follows the print under the button (waiting for the yes, spin-up, turn k of N,
-  time left, done) and can **stop** it.
+  The Print step shows the current stage, turn count and time remaining. You can stop the job there.
 - **To USB stick** writes the `.spin` straight to the root of a USB stick (it finds removable
   drives on Windows, macOS and Linux; asks which one when there are several) and offers to eject
   it. No stick: the usual "Save as".
-- **save the .spin to a folder…** for anything else.
+- **Export and projector** also lets you save the `.spin` to a folder.
 
 The `.spin` is a plain uncompressed ZIP (any archiver opens it) with `spin.json` (frames, fps,
 size, the rotation direction `rotation`, `frame0_angle_deg`, the video's `sha256`, revolutions
@@ -234,7 +221,7 @@ The plain "Save video" export carries the plan too: it is in the MP4 `comment` t
 | `spinslicer/slicer_tab.py`, `spinslicer/viewport.py`, `spinslicer/sketch_scene.py` | 3D scene: the part plus a live sketch of the printer. |
 | `spinslicer/video_tab.py`, `spinslicer/projector_canvas.py` | Print screen, dose card, full-screen projector output, MP4 export. |
 | `spinslicer/engine_process.py`, `spinslicer/workers.py` | The compute process and background workers. |
-| `spinslicer/spin_format.py`, `spinslicer/printer_link.py`, `spinslicer/printer_controller.py`, `spinslicer/removable.py` | The `.spin` print file, the MP4 plan tag, finding and connecting a printer, its profile both ways, printing with a yes on the printer, USB sticks. |
+| `spinslicer/spin_format.py`, `spinslicer/printer_link.py`, `spinslicer/printer_controller.py`, `spinslicer/removable.py` | Print files, MP4 metadata, printer discovery and profiles, print confirmation and USB export. |
 | `spinslicer/slicing_engine.py`, `spinslicer/voxelizer.py` | Voxelization, planning, frame export. |
 | `spinslicer/optics/fastcal.py` | FastCAL engine for round vials. |
 | `spinslicer/optics/system_matrix.py`, `spinslicer/optics/ray_tracing.py` | Exact sparse reference matrix that the tests check FastCAL against, and ray tracing. |
@@ -265,8 +252,8 @@ GitHub Actions runs the same checks on pushes and pull requests.
 
 ## Releases
 
-To publish downloadable desktop builds, update the version in `pyproject.toml`,
-then create and push a matching version tag:
+To publish desktop builds, set the same version in `pyproject.toml` and
+`spinslicer/__init__.py`, then create and push the matching tag:
 
 ```bash
 git tag vX.Y.Z
@@ -300,10 +287,6 @@ SpinSlicer is one of a few open tools for computed axial lithography:
   Tomo print-preparation software.
 - [CAL-software-Matlab](https://github.com/computed-axial-lithography/CAL-software-Matlab) —
   the original MATLAB code of the CAL group.
-
-SpinSlicer differs in being a ready desktop application that covers the whole path
-from STL to a running projector — placement, frame computation, virtual print, print
-plan and timed projector output — rather than a library to script.
 
 ## Scientific references
 
