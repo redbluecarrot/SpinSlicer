@@ -61,27 +61,39 @@ def test_silhouette_follows_the_camera() -> None:
     assert not np.allclose(a, b)
 
 
-def test_panel_settings_reach_the_engine(tmp_path) -> None:
+def test_panel_settings_reach_the_engine(tmp_path, monkeypatch) -> None:
     from PyQt6.QtCore import QSettings
     from PyQt6.QtWidgets import QApplication
 
     _app = QApplication.instance() or QApplication([])
-    # Never touch the user's real saved settings.
-    QSettings.setDefaultFormat(QSettings.Format.IniFormat)
-    QSettings.setPath(QSettings.Format.IniFormat, QSettings.Scope.UserScope, str(tmp_path))
-    QSettings.setPath(QSettings.Format.NativeFormat, QSettings.Scope.UserScope, str(tmp_path))
-    from spinslicer.ui_panels import ProcessSettingsPanel
+    from spinslicer import ui_panels
 
-    panel = ProcessSettingsPanel()
-    panel.placement.setValue(1)
+    settings = QSettings(str(tmp_path / "panel.ini"), QSettings.Format.IniFormat)
+    settings.setValue("ui/placement", 1.0)
+    settings.setValue("ui/rays", 0.0)
+    monkeypatch.setattr(ui_panels, "QSettings", lambda *_args: settings)
+
+    panel = ui_panels.ProcessSettingsPanel()
     assert panel.container_mode_value() == 2
-    panel.placement.setValue(0)
-    assert panel.container_mode_value() == 0
-    panel.rays.setValue(0)
     assert panel.projector_throw.value() == 0.0
-    panel.rays.setValue(1)
     panel.throw_ratio.setValue(1.2)
-    assert panel.projector_throw.value() > panel.vat_diameter_mm()
+    for bath in (False, True):
+        panel.placement.setCurrentIndex(0 if bath else 1)
+        for lens in (True, False):
+            panel.rays.setCurrentIndex(0 if lens else 1)
+            assert panel.container_mode_value() == (2 if bath else 0)
+            throw = panel.projector_throw.value()
+            assert throw == 0.0 if lens else throw > panel.vat_diameter_mm()
+            assert panel.r_nliquid.isHidden() == (not bath)
+            assert panel.r_throw.isHidden() == lens
+            scene = panel.scene_params()
+            assert scene.bath == bath
+            assert (fresnel_x(scene) is not None) == lens
+
+    restored = ui_panels.ProcessSettingsPanel()
+    assert restored.has_bath()
+    assert restored.projector_throw.value() == panel.projector_throw.value()
+
     panel.projector_blur.setValue(0.1)
     panel.blur_compensation.setChecked(False)
     assert panel.effective_blur_mm() == 0.0

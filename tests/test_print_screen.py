@@ -90,6 +90,86 @@ def test_brightness_scales_light_not_gray_code() -> None:
     assert (brightness_lut(1.0, 2.2) == np.arange(256)).all()
 
 
+def test_narrow_print_panel_keeps_output_actions_in_view(tmp_path) -> None:
+    from PyQt6.QtWidgets import QApplication
+
+    from spinslicer.theme import apply_theme
+    from spinslicer.ui_panels import ProcessSettingsPanel
+    from spinslicer.video_tab import DoseCard
+
+    app = QApplication.instance() or QApplication([])
+    apply_theme(app, True)
+    panel = ProcessSettingsPanel()
+    panel.attach_dose_card(DoseCard())
+    panel.resize(360, 560)
+    panel.show_page("print")
+    panel.show()
+    try:
+        app.processEvents()
+        assert panel.print_results.isHidden() and panel._dock.isHidden()
+        panel.set_model_info("test.stl", (10.0, 10.0, 10.0), 12, 100.0)
+        panel.set_results({"frame_exposure_total_s": 0.1}, str(tmp_path))
+        app.processEvents()
+
+        scroll = panel._pages["print"]
+        assert scroll.horizontalScrollBar().maximum() == 0
+        assert scroll.verticalScrollBar().maximum() > 0
+        assert panel.print_button.isVisible() and panel.stick_button.isVisible()
+        assert panel._dock.parentWidget() is panel
+        top = panel._dock.y()
+        scroll.verticalScrollBar().setValue(scroll.verticalScrollBar().maximum())
+        assert panel._dock.y() == top
+    finally:
+        panel.close()
+
+
+def test_light_keeps_results_above_game_and_shows_warnings_in_notifications(tmp_path) -> None:
+    from PyQt6.QtWidgets import QApplication
+
+    from spinslicer.i18n import language, set_language
+    from spinslicer.theme import apply_theme
+    from spinslicer.ui_panels import ProcessSettingsPanel
+
+    app = QApplication.instance() or QApplication([])
+    previous_language = language()
+    set_language("ru")
+    apply_theme(app, True)
+    panel = ProcessSettingsPanel()
+    try:
+        panel.resize(360, 560)
+        panel.show_page("light")
+        panel.show()
+        panel.set_model_info("test.stl", (10.0, 10.0, 10.0), 12, 100.0)
+        panel.set_running(True, 0.3)
+        app.processEvents()
+        assert panel.game_box.isVisible() and panel.calc_progress.isVisible()
+        progress_end = panel.calc_progress.geometry().bottom()
+        assert 0 < panel.game_box.y() - progress_end <= 24
+        panel.set_results({
+            "print_time_s": 27.1, "print_time_min_s": 25.2, "print_time_max_s": 29.0, "revolutions": 3.2,
+            "virtual_print": {
+                "iou": 0.95, "best": {"missing_pct": 1.2, "extra_pct": 3.1},
+                "minus5": {"offset_mm": -0.02}, "plus5": {"offset_mm": 0.03},
+            },
+            "warnings": ["Проверить калибровку"],
+        }, str(tmp_path))
+        panel.set_running(False)
+        app.processEvents()
+        assert panel.result_block.y() < panel.game_box.y()
+        assert panel._pages["light"].horizontalScrollBar().maximum() == 0
+        assert panel._result_details["missing"][1].text() == "1,20 %"
+        assert panel._result_details["time"][1].text() == "27,1 с"
+        assert "Проверить калибровку" in panel.notifications.text.text()
+        panel.notifications.toggle.click()
+        panel._refresh_notifications()
+        assert not panel.notifications.toggle.isChecked()
+        panel.set_calculation_status("Проверка модели не пройдена.", warn=True)
+        assert panel.notifications.toggle.isChecked()
+    finally:
+        panel.close()
+        set_language(previous_language)
+
+
 def test_projector_frame_follows_the_clock_and_stops_after_the_dose() -> None:
     """The shown frame is ⌊t·fps⌋ (no drift from timer rounding); the window closes itself
     when the planned exposure time is over and reports it as completed."""

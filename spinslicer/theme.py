@@ -182,8 +182,15 @@ QLabel#tileValue {{ font-family: "{FONT_UI}"; font-weight: 800; font-size: 19px;
 QLabel#tileValue[warn="true"] {{ color: {p.warn}; }}
 QLabel#tileNote {{ font-size: 11px; color: {p.muted}; }}
 QLabel#printerState {{ font-weight: 600; color: {p.text}; }}
-QLabel#warnLine {{ font-size: 12px; color: {p.warn}; padding-bottom: 6px; }}
-QLabel#smallDot {{ font-size: 11px; color: {p.dim}; }}
+QLabel#resultValue {{ font-family: "{FONT_MONO}"; color: {p.text}; }}
+QFrame#notifications {{
+    background: {p.card}; border: 1px solid {p.card_border}; border-left: 3px solid {p.accent};
+    border-radius: {RADIUS}px;
+}}
+QFrame#notifications[warning="true"] {{ border-left-color: {p.warn}; }}
+QLabel#notificationTitle {{ color: {p.text}; font-weight: 700; }}
+QLabel#notificationText {{ color: {p.text}; font-size: 12px; }}
+QScrollArea#notificationBody, QScrollArea#notificationBody QWidget {{ background: transparent; }}
 QPushButton#smallLink {{
     background: transparent; border: none; padding: 0; color: {p.muted}; font-size: 11px; text-align: left;
 }}
@@ -194,7 +201,15 @@ QPushButton#secondaryAction {{
     min-height: 44px; padding: 0 18px; font-family: "{FONT_UI}"; font-size: 15px; font-weight: 800;
 }}
 QPushButton#secondaryAction:hover {{ border-color: {p.accent}; color: {p.accent}; }}
+QPushButton#secondaryAction:focus {{ border-color: {p.accent}; }}
 QPushButton#secondaryAction:disabled {{ color: {p.dim}; border-color: {p.border_soft}; }}
+QPushButton#compactAction {{
+    background: transparent; color: {p.muted}; border: 1px solid {p.border};
+    min-height: 28px; padding: 0 10px; border-radius: {RADIUS_SM}px;
+}}
+QPushButton#compactAction:hover, QPushButton#compactAction:focus, QPushButton#compactAction:checked {{
+    color: {p.text}; border-color: {p.accent};
+}}
 QToolTip {{
     background-color: {p.surface_alt}; color: {p.text};
     border: 1px solid {p.border}; padding: 6px 9px; border-radius: {RADIUS}px;
@@ -207,11 +222,10 @@ QLabel#panelTitle {{ font-family: "{FONT_UI}"; font-weight: 800; font-size: 20px
 QLabel#panelLead {{ color: {p.muted}; }}
 QLabel#todoLabel {{ color: {p.text}; font-size: 14px; padding: 10px 12px; border-radius: {RADIUS}px; background: {p.surface_alt}; border: 1px solid {p.border_soft}; }}
 QLabel#emptyTitle {{ font-family: "{FONT_UI}"; font-weight: 800; font-size: 26px; color: {p.text}; }}
-QLabel#planLabel {{ font-family: "{FONT_MONO}"; font-size: 12px; color: {p.text}; }}
 QWidget#printStage {{ background-color: {p.view}; }}
+QWidget#printDock {{ border-top: 1px solid {p.border_soft}; }}
 QSplitter::handle:vertical {{ height: 6px; background: {p.border_soft}; }}
-QLabel#sectionHead {{ font-size: 11px; font-weight: 700; letter-spacing: 1.2px; color: {p.muted}; padding-top: 14px; padding-bottom: 2px; }}
-QLabel#stepLabel {{ font-size: 11px; font-weight: 700; letter-spacing: 1.2px; color: {p.accent if p.dark else p.muted}; padding-top: 14px; padding-bottom: 2px; }}
+QLabel#sectionHead {{ font-size: 13px; font-weight: 700; color: {p.muted}; padding-top: 12px; padding-bottom: 4px; }}
 QLabel#progStage {{ font-size: 15px; font-weight: 700; color: {p.text}; }}
 QLabel#printChecks {{ font-size: 12px; }}
 QPushButton#dangerAction {{ min-height: 32px; padding: 0 16px; border-radius: {RADIUS}px; font-weight: 700;
@@ -281,6 +295,7 @@ QPushButton#primaryAction, QPushButton#generateButton {{
     min-height: 44px; font-family: "{FONT_UI}"; font-size: 15px; font-weight: 800;
 }}
 QPushButton#primaryAction:hover, QPushButton#generateButton:hover {{ background-color: {p.accent_hover if p.dark else "#2A272B"}; }}
+QPushButton#primaryAction:focus {{ border: 2px solid {p.on_action}; }}
 QPushButton#primaryAction:disabled {{ background-color: {p.surface_alt}; color: {p.dim}; }}
 QPushButton#transformModeButton {{
     background-color: transparent; border: 1px solid transparent; color: {p.muted}; padding: 6px 12px;

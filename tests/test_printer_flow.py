@@ -320,10 +320,11 @@ def test_old_printer_is_not_sent_a_print(pi, monkeypatch):
 def test_busy_printer_is_not_sent_a_print(pi):
     """Checked before the file is packed and uploaded, not after."""
     window, panel, tab, ctl = _controller()
+    panel.show_page("print")
     ctl._on_profile(pi, {"id": "spinpi-1", "features": ["confirm", "job_seq"]})
     _Pi.state = {"state": "print", "job": {"seq": 3}}
     ctl.print_now()
-    assert _wait(lambda: "печатает" in panel.r_spin.effect.text() or "printing" in panel.r_spin.effect.text())
+    assert _wait(lambda: "печатает" in panel.notifications.text.text() or "printing" in panel.notifications.text.text())
     assert tab.exports == [] and not any(p[0] == "/api/print" for p in _Pi.posts)
     assert _wait(lambda: not ctl._calls)
 
@@ -342,6 +343,7 @@ def test_profile_marks_only_what_changed(pi):
 def test_to_usb_stick(tmp_path, monkeypatch):
     from PyQt6.QtWidgets import QMessageBox
     window, panel, tab, ctl = _controller()
+    panel.show_page("print")
     stick = removable.Stick(str(tmp_path), "SPIN (E:)")
     monkeypatch.setattr(removable, "find_sticks", lambda: [stick])
     ejected = []
@@ -350,7 +352,7 @@ def test_to_usb_stick(tmp_path, monkeypatch):
     ctl.to_stick()
     assert tab.exports == [(None, str(tmp_path / "print.spin"))]
     assert _wait(lambda: ejected == [stick])
-    assert _wait(lambda: "вынимать" in panel.r_spin.effect.text() or "removed" in panel.r_spin.effect.text())
+    assert _wait(lambda: "вынимать" in panel.notifications.text.text() or "removed" in panel.notifications.text.text())
 
 
 # ---------------------------------------------------------------- the seams with SpinPi

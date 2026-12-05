@@ -220,7 +220,7 @@ class CALSlicerMainWindow(QMainWindow):
         ident.addStretch(1)
         ident_box = QWidget()
         ident_box.setLayout(ident)
-        ident_box.setFixedWidth(250)
+        ident_box.setFixedWidth(210)
         row.addWidget(_LogoMark(APP_ICON_PATH, 38))
         row.addSpacing(12)
         row.addWidget(ident_box)
@@ -259,7 +259,7 @@ class CALSlicerMainWindow(QMainWindow):
         self.theme_toggle = SunMoonToggle()
         self.theme_toggle.set_dark_silent(current_palette().dark)
         sb.addWidget(self.theme_toggle)
-        setup_box.setFixedWidth(260)
+        setup_box.setFixedWidth(220)
         row.addWidget(setup_box)
         return header
 
@@ -323,8 +323,7 @@ class CALSlicerMainWindow(QMainWindow):
         chips = QHBoxLayout(chip_bar)
         chips.setContentsMargins(20, 10, 20, 12)
         chips.setSpacing(8)
-        self.chips = {key: Chip(tr(label)) for key, label in (
-            ("zone", "зона"), ("voxel", "воксель"), ("frames", "кадров"), ("time", "печать"), ("tol", "запас"))}
+        self.chips = {key: Chip(tr(label)) for key, label in (("zone", "зона"), ("voxel", "воксель"))}
         for chip in self.chips.values():
             chip.setProperty("_spinslicer_skip_text_translation", True)
             chips.addWidget(chip)
@@ -367,6 +366,7 @@ class CALSlicerMainWindow(QMainWindow):
         self._progress_bar.setValue(0)
         self._progress_bar.setFixedWidth(220)
         bar.addPermanentWidget(self._progress_bar)
+        self._progress_bar.hide()
 
     def _wire_signals(self) -> None:
         for tab in (self.slicer_tab, self.projector_tab):
@@ -431,6 +431,8 @@ class CALSlicerMainWindow(QMainWindow):
         if button is not None and not button.isChecked():
             button.setChecked(True)
         self.settings_tab.show_page(key)
+        self.settings_tab.setVisible(key != "model" or self.slicer_tab._model_node is not None)
+        self._show_status_progress()
         on_print = key == "print"
         self.view_tabs.setCurrentWidget(self._projector_wrap if on_print else self.slicer_tab)
         if on_print:
@@ -505,6 +507,8 @@ class CALSlicerMainWindow(QMainWindow):
     def _on_model_info(self, name: str, size: object, faces: int, scale_pct: float) -> None:
         self._model_info_args = (name, size, faces, scale_pct)
         self.settings_tab.set_model_info(name, size if isinstance(size, list) else None, faces, scale_pct)
+        if self.settings_tab.current_page() == "model":
+            self.settings_tab.setVisible(isinstance(size, list))
         if not isinstance(size, list):
             self.project_sub.setText(tr("модель не загружена"))
         else:
@@ -518,6 +522,7 @@ class CALSlicerMainWindow(QMainWindow):
 
     def _on_running(self, running: bool) -> None:
         self.settings_tab.set_running(running)
+        self._show_status_progress()
         self.slicer_tab.viewport.set_scene_activity("computing" if running else
                                                     ("done" if self.settings_tab.is_done() else "idle"))
 
@@ -547,15 +552,6 @@ class CALSlicerMainWindow(QMainWindow):
         f = num
         self.chips["zone"].set_value(f"Ø {f(v['zone'], 0)} × {f(v['height'], 0)} мм", warn=not panel.has_bath())
         self.chips["voxel"].set_value(f"{f(v['voxel'], 2)} мм")
-        self.chips["frames"].set_value(f"{v['frames']:.0f} · шаг {f(v['step'])}°")
-        plan = panel._plan if panel.is_done() else None
-        if plan and "frame_exposure_total_s" in plan:
-            total = float(plan["frame_exposure_total_s"]) * v["frames"]
-            self.chips["time"].set_value(f"{int(total // 60)}:{int(total % 60):02d}")
-        else:
-            self.chips["time"].set_value("—")
-        tol = float(plan.get("exposure_tolerance_pct", 0.0)) if plan else 0.0
-        self.chips["tol"].set_value(f"± {f(tol)} %" if plan else "—", warn=bool(plan) and tol < 3)
 
     def _on_line_style(self, style: str) -> None:
         set_line_style(style)
@@ -643,8 +639,13 @@ class CALSlicerMainWindow(QMainWindow):
     # =======================================================================
     def _set_progress(self, frac: float, message: str) -> None:
         self._progress_bar.setValue(int(max(0.0, min(1.0, frac)) * 1000))
+        self._show_status_progress()
         self._status_label.setText(tr(message))
         self._log(message)
+
+    def _show_status_progress(self) -> None:
+        in_light = self.settings_tab.current_page() == "light" and self.settings_tab._running
+        self._progress_bar.setVisible(0 < self._progress_bar.value() < 1000 and not in_light)
 
     def _log(self, message: str) -> None:
         stamp = datetime.now(timezone.utc).astimezone().strftime("%H:%M:%S")

@@ -801,8 +801,10 @@ class PixelGame(QWidget):
 
     # ------------------------------------------------------------------ drawing
     def _target(self) -> QRect:
-        k = max(1, min(self.width() // W, self.height() // H))
-        w, h = W * k, H * k
+        scale = max(1.0, min(self.width() / W, self.height() / H))
+        if scale >= 2:
+            scale = int(scale)
+        w, h = round(W * scale), round(H * scale)
         return QRect((self.width() - w) // 2, (self.height() - h) // 2, w, h)
 
     def paintEvent(self, _event: Any) -> None:  # noqa: N802

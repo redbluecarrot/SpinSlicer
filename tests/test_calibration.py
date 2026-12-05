@@ -55,7 +55,7 @@ def test_measured_ladder_confirms_only_its_exposure_profile(tmp_path, monkeypatc
     monkeypatch.setattr("spinslicer.ui_panels.QSettings", lambda *args: settings)
     app = QApplication.instance() or QApplication([])
     panel = ProcessSettingsPanel()
-    panel.show_page("print")
+    panel.show_page("setup")
     panel.projector_irradiance.setValue(5)
     panel.gel_dose.setValue(0)
     profile = panel.exposure_profile()
@@ -71,7 +71,7 @@ def test_measured_ladder_confirms_only_its_exposure_profile(tmp_path, monkeypatc
         return CalibrationDialog(panel._settings, lambda: None, panel.gel_dose.value,
                                  panel.gel_dose.setValue, exposure_profile=panel.exposure_profile)
 
-    assert not panel.calibration_notice.isHidden()
+    assert not panel.notifications.isHidden()
     form = dialog()
     form.result_choice.setCurrentIndex(4)
     form._apply()
@@ -83,7 +83,7 @@ def test_measured_ladder_confirms_only_its_exposure_profile(tmp_path, monkeypatc
     panel.projector_irradiance.setValue(5)
     form._apply()
     assert panel.gel_dose.value() == pytest.approx(98.5)
-    assert panel.exposure_confirmed() and panel.calibration_notice.isHidden()
+    assert panel.exposure_confirmed() and panel.notifications.isHidden()
     panel.gel_dose.setValue(100)
     assert not panel.exposure_confirmed()
     form = dialog()

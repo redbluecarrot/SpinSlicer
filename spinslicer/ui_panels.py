@@ -22,6 +22,7 @@ from typing import Callable, Optional, Sequence
 
 import numpy as np
 from PyQt6.QtCore import QSettings, QSignalBlocker, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QResizeEvent
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QButtonGroup,
@@ -33,6 +34,7 @@ from PyQt6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
+    QMenu,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -55,7 +57,7 @@ from spinslicer.constants import (
     FILL_FRACTION,
     VAT_HEIGHT_RATIO,
 )
-from spinslicer.i18n import num, tr
+from spinslicer.i18n import language, num, tr
 from spinslicer.model_node import ModelNode
 from spinslicer.pixel_game import PixelGame
 from spinslicer.projector_canvas import (
@@ -228,11 +230,11 @@ class _Computed:
         return float(self._fn())
 
 
-PAGES: dict[str, tuple[str, str]] = {
-    "setup": ("НАСТРОЙКА · ОДИН РАЗ", "Настройки"),
-    "model": ("ШАГ 1 ИЗ 3", "Модель"),
-    "light": ("ШАГ 2 ИЗ 3", "Свет"),
-    "print": ("ШАГ 3 ИЗ 3", "Печать"),
+PAGES = {
+    "setup": "Настройки",
+    "model": "Модель",
+    "light": "Свет",
+    "print": "Печать",
 }
 
 
@@ -271,6 +273,7 @@ class _Tile(QFrame):
         lay.setSpacing(1)
         self.key = QLabel(tr(key))
         self.key.setObjectName("tileKey")
+        self.key.setWordWrap(True)
         self.value = QLabel("—")
         self.value.setObjectName("tileValue")
         self.value.setProperty("_spinslicer_skip_text_translation", True)
@@ -291,6 +294,81 @@ class _Tile(QFrame):
         if style is not None:            # re-read the [warn] rule of the stylesheet
             style.unpolish(self.value)
             style.polish(self.value)
+
+
+class _Notifications(QFrame):
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("notifications")
+        self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        self._signature: tuple[str, tuple[tuple[str, bool], ...]] | None = None
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 8, 8, 8)
+        layout.setSpacing(6)
+        header = QHBoxLayout()
+        self.title = QLabel()
+        self.title.setObjectName("notificationTitle")
+        self.toggle = QPushButton()
+        self.toggle.setObjectName("compactAction")
+        self.toggle.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.toggle.setCheckable(True)
+        header.addWidget(self.title, 1)
+        header.addWidget(self.toggle)
+        layout.addLayout(header)
+
+        self.text = QLabel()
+        self.text.setObjectName("notificationText")
+        self.text.setWordWrap(True)
+        self.text.setTextFormat(Qt.TextFormat.PlainText)
+        self.text.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        self.text.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
+        self._body = _scroll_wrap(self.text)
+        self._body.setObjectName("notificationBody")
+        self._body.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        layout.addWidget(self._body)
+        self.toggle.toggled.connect(self._set_expanded)
+        self._set_expanded(False)
+        self.hide()
+
+    def set_messages(self, messages: list[tuple[str, bool]]) -> None:
+        content = tuple(messages)
+        signature = (language(), content)
+        if self._signature == signature:
+            return
+        changed = self._signature is None or self._signature[1] != content
+        self._signature = signature
+        self.setVisible(bool(content))
+        if not content:
+            self.text.clear()
+            return
+        self.setProperty("warning", any(warn for _, warn in content))
+        style = self.style()
+        if style is not None:
+            style.unpolish(self)
+            style.polish(self)
+        self.title.setText(tr("Уведомления · {count}").format(count=len(content)))
+        self.text.setText("\n\n".join(tr(message) for message, _ in content))
+        if changed:
+            self.toggle.setChecked(True)
+            scrollbar = self._body.verticalScrollBar()
+            if scrollbar is not None:
+                scrollbar.setValue(0)
+        self._set_expanded(self.toggle.isChecked())
+
+    def _set_expanded(self, expanded: bool) -> None:
+        self.toggle.setText(tr("Свернуть") if expanded else tr("Показать"))
+        self._body.setVisible(expanded)
+        if expanded:
+            self._fit_body()
+
+    def _fit_body(self) -> None:
+        text_width = max(1, self.width() - 34)
+        self._body.setFixedHeight(min(144, self.text.heightForWidth(text_width) + 4))
+
+    def resizeEvent(self, event: QResizeEvent | None) -> None:  # noqa: N802
+        super().resizeEvent(event)
+        if self.toggle.isChecked():
+            self._fit_body()
 
 
 def _tiles(tiles: Sequence[QWidget], columns: int = 2) -> QWidget:
@@ -346,6 +424,9 @@ class ProcessSettingsPanel(QWidget):
         self._output_dir = ""
         self._frames_loaded = False
         self._stale = False
+        self._calculation_status = ("", False)
+        self._result_sampling: tuple[int, int] | None = None
+        self._print_revs: float | None = None
 
         # Accepted by the engine, no longer shown (see _Fixed).
         self.exposure = _Fixed(1.0)
@@ -362,9 +443,6 @@ class ProcessSettingsPanel(QWidget):
         head_l = QVBoxLayout(head)
         head_l.setContentsMargins(24, 22, 24, 8)
         head_l.setSpacing(3)
-        self.step_label = QLabel()
-        self.step_label.setObjectName("stepLabel")
-        self.step_label.setProperty("_spinslicer_skip_text_translation", True)
         self.title = QLabel()
         self.title.setObjectName("panelTitle")
         self.title.setProperty("_spinslicer_skip_text_translation", True)
@@ -372,19 +450,19 @@ class ProcessSettingsPanel(QWidget):
         self.todo.setObjectName("todoLabel")
         self.todo.setWordWrap(True)
         self.todo.setProperty("_spinslicer_skip_text_translation", True)
-        head_l.addWidget(self.step_label)
         head_l.addWidget(self.title)
         self.todo.setVisible(False)        # the step hints are gone; the label only keeps old callers working
-        self.calibration_notice = QLabel()
-        self.calibration_notice.setObjectName("warnLine")
-        self.calibration_notice.setWordWrap(True)
-        self.calibration_notice.setProperty("_spinslicer_skip_text_translation", True)
-        head_l.addWidget(self.calibration_notice)
         root.addWidget(head)
 
         self._stack = QStackedWidget()
         self._pages: dict[str, QWidget] = {}
         root.addWidget(self._stack, 1)
+
+        self.notifications = _Notifications()
+        notification_area = QVBoxLayout()
+        notification_area.setContentsMargins(20, 0, 20, 4)
+        notification_area.addWidget(self.notifications)
+        root.addLayout(notification_area)
 
         foot = QWidget()
         foot_l = QVBoxLayout(foot)
@@ -392,11 +470,7 @@ class ProcessSettingsPanel(QWidget):
         foot_l.setSpacing(8)
         self._foot = foot
         self._foot_l = foot_l
-        # The footer never gets less height than its content: the print buttons stay whole.
         foot.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 1000)
-        self.progress_bar.setVisible(False)
         self.action_btn = QPushButton()
         self.action_btn.setObjectName("primaryAction")
         self.action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -404,8 +478,8 @@ class ProcessSettingsPanel(QWidget):
         self.action_sub = QLabel()
         self.action_sub.setObjectName("actionSub")
         self.action_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.action_sub.setWordWrap(True)
         self.action_sub.setProperty("_spinslicer_skip_text_translation", True)
-        foot_l.addWidget(self.progress_bar)
         foot_l.addWidget(self.action_btn)
         foot_l.addWidget(self.action_sub)
         root.addWidget(foot)
@@ -414,6 +488,7 @@ class ProcessSettingsPanel(QWidget):
         self._build_model()
         self._build_light()
         self._build_print()
+        root.addWidget(self._dock)
         self._layout_setup()
         self._restore()
         self._wire()
@@ -421,7 +496,7 @@ class ProcessSettingsPanel(QWidget):
         self._refresh()
 
     # ------------------------------------------------------------------ build helpers
-    def _add_page(self, key: str, rows: list[QWidget], footer: Optional[QWidget] = None) -> None:
+    def _add_page(self, key: str, rows: list[QWidget]) -> None:
         content = QWidget()
         layout = QVBoxLayout(content)
         layout.setContentsMargins(20, 6, 20, 18)
@@ -429,17 +504,8 @@ class ProcessSettingsPanel(QWidget):
         for row in rows:
             layout.addWidget(row)
         layout.addStretch(1)
-        if footer is not None:           # pinned to the bottom of the page, inside its scroll area
-            layout.addWidget(footer)
-        # The page is wrapped so the window can be narrower than its widest row: a row that is
-        # too wide scrolls sideways instead of pushing the buttons off the screen. Only Settings
-        # (long, about 1300 px) scrolls down; the other steps show their whole page.
         scroll = _scroll_wrap(content)
         scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        # The print step carries the buttons at its bottom edge: when the window is short it
-        # scrolls, so those buttons are never cut off.
-        scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if key in ("setup", "print", "light")
-                                          else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._pages[key] = scroll
         self._stack.addWidget(scroll)
 
@@ -466,14 +532,6 @@ class ProcessSettingsPanel(QWidget):
         """An outlined button: the second choice next to a filled one."""
         b = QPushButton(tr(text))
         b.setObjectName("secondaryAction")
-        b.setCursor(Qt.CursorShape.PointingHandCursor)
-        b.clicked.connect(lambda: self.actionRequested.emit(action))
-        return b
-
-    def _small_link(self, text: str, action: str) -> QPushButton:
-        """A small grey link: things that are there, but not the main way."""
-        b = QPushButton(tr(text))
-        b.setObjectName("smallLink")
         b.setCursor(Qt.CursorShape.PointingHandCursor)
         b.clicked.connect(lambda: self.actionRequested.emit(action))
         return b
@@ -528,14 +586,14 @@ class ProcessSettingsPanel(QWidget):
     def _build_setup(self) -> None:
         self.diameter = Stepper(20.0, 200.0, DEFAULT_DIAMETER_MM, 1.0, 1, "мм")
         self.glass_thickness = Stepper(0.5, 10.0, 2.0, 0.5, 1, "мм")
-        self.placement = Segmented([("в ванне", 1), ("в воздухе", 0)], 0)
+        self.placement = Segmented([("с ванной", 1), ("без ванны", 0)], 1)
         self.bath = self.placement   # back-compat name; use container_mode_value()
         self.field_height = Stepper(5.0, 400.0, 40.0, 1.0, 0, "мм")
         self._field_auto = True
         self.resolution = Segmented([(f"{w}×{h}", i) for i, (w, h) in enumerate(RESOLUTIONS)],
                                     RESOLUTIONS.index((1920, 1080)))
         self.output_res = Stepper(128, 3840, DEFAULT_OUTPUT_RESOLUTION, 8, 0, "px")
-        self.rays = Segmented([("параллельные", 0), ("конусом", 1)], 0)
+        self.rays = Segmented([("с линзой", 0), ("без линзы", 1)], 0)
         self.throw_ratio = Stepper(0.2, 5.0, 1.2, 0.05, 2, ": 1")
         self.projector_blur = Stepper(0.0, 0.5, 0.0, 0.01, 2, "мм")
         self.offset_x = Stepper(-2000, 2000, 0, 1, 0, "px")
@@ -562,12 +620,12 @@ class ProcessSettingsPanel(QWidget):
 
         self.r_diameter = self._row("Диаметр колбы", self.diameter)
         self.r_wall = self._row("Стенка", self.glass_thickness)
-        self.r_bath = self._row("Колба стоит", self.placement, stacked=True)
+        self.r_bath = self._row("Иммерсионная ванна", self.placement, stacked=True)
         self.r_field = self._row("Высота поля", self.field_height)
         self.r_resolution = self._row("Разрешение проектора", self.resolution, stacked=True)
         self.r_output = self._row("Колба на экране", self.output_res,
                                   hint="сколько пикселей проектора по ширине занимает колба — проверь разметкой")
-        self.r_rays = self._row("Лучи проектора", self.rays, stacked=True)
+        self.r_rays = self._row("Линза Френеля", self.rays, stacked=True)
         self.r_throw = self._row("Throw ratio", self.throw_ratio, hint="есть в паспорте проектора, обычно 1,1–1,6")
         self.r_blur = self._row("Размытие пятна", self.projector_blur, hint="не знаешь? оставь 0")
         self.r_comp = self._row("Компенсация размытия", self.blur_compensation)
@@ -664,7 +722,7 @@ class ProcessSettingsPanel(QWidget):
         self.r_tools = self._row("Проверить на проекторе", tools,
                                  "разметка покажет, где должны быть стенки колбы; тест серого — все уровни яркости",
                                  stacked=True)
-        self._expert_group = self._group([self.r_blur, self.r_comp, self.r_gamma, self.r_nglass, self.r_nliquid])
+        self._expert_group = self._group([self.r_blur, self.r_comp, self.r_gamma, self.r_nglass])
 
     def _layout_setup(self) -> None:
         """Settings, in four tabs: what the window looks like, the printer (its connection, vial,
@@ -675,12 +733,13 @@ class ProcessSettingsPanel(QWidget):
             "printer": [
                 self._section("Подключение", [self.printer_status, self.r_printer, self.r_printer_tools,
                                               self.r_printer_write]),
-                self._section("Колба", [self.r_diameter, self.r_wall, self.r_bath, self.r_field]),
+                self._section("Колба", [self.r_diameter, self.r_wall, self.r_field]),
                 self._section("Калибровка на проекторе", [self.r_output, self.r_offx, self.r_offy, self.r_tools]),
                 self._section("Мотор", [self.r_speed]),
             ],
             "projector": [
-                self._section("Проектор", [self.r_resolution, self.r_hz, self.r_rays, self.r_throw, self.r_brightness]),
+                self._section("Оптика", [self.r_bath, self.r_rays, self.r_nliquid, self.r_throw]),
+                self._section("Проектор", [self.r_resolution, self.r_hz, self.r_brightness]),
                 self._section("Свет", [self.r_irr, self.r_contrast,
                                        self._expander("Тонкая настройка", self._expert_group)]),
             ],
@@ -706,7 +765,8 @@ class ProcessSettingsPanel(QWidget):
                 cl.addWidget(block)
             cl.addStretch(1)
             scroll = _scroll_wrap(content)
-            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+            if key != "projector":
+                scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
             self._setup_pages[key] = scroll
             self._setup_stack.addWidget(scroll)
         lay.addWidget(self._setup_stack, 1)
@@ -732,8 +792,9 @@ class ProcessSettingsPanel(QWidget):
             self.theme_choice.setCurrentIndex(1 if dark else 0)
 
     def _build_model(self) -> None:
-        self.load_link = self._link("загрузить STL", "load")
-        self.r_file = self._row("Модель не загружена", self.load_link, "STL-файл детали")
+        self.load_link = self._link("заменить", "load")
+        self.r_file = self._row("", self.load_link)
+        self.r_file.label.setWordWrap(True)
         self.r_file.label.setProperty("_spinslicer_skip_text_translation", True)
         self.scale = Stepper(1.0, 2000.0, 100.0, 5.0, 0, "%")
         self.r_scale = self._row("Масштаб", self.scale)
@@ -783,10 +844,11 @@ class ProcessSettingsPanel(QWidget):
                                 "ниже деталь — меньше слоёв и точнее")
         turn_page = self._group([*turns, self.r_flat])
         # Положение: from the axis, and along it.
-        self.r_axis = self._row("От оси, мм", strip(tp.pos_x, tp.pos_y, self._link("на ось", "center")))
+        self.r_axis = self._row("От оси, мм", strip(tp.pos_x, tp.pos_y, self._link("на ось", "center")),
+                                stacked=True)
         self.r_height = self._row("По высоте, мм",
                                   strip(self._link("вниз", "place:low"), self._link("в середину", "place:mid"),
-                                        self._link("вверх", "place:high"), tp.pos_z))
+                                        self._link("вверх", "place:high"), tp.pos_z), stacked=True)
         place_page = self._group([self.r_axis, self.r_height])
 
         self.tool = Segmented([("Размер", "scale"), ("Поворот", "rotate"), ("Положение", "move")], 0)
@@ -800,9 +862,10 @@ class ProcessSettingsPanel(QWidget):
         thl.setContentsMargins(0, 2, 0, 6)
         thl.addWidget(self.tool)
         self.r_reset = self._row("", self._link("сбросить размер, поворот и положение", "reset_transform"))
-        self._model_rows = [self._section("Размер и положение", [tool_head, self._tool_stack, self.r_reset]),
+        self._model_rows = [self.r_file,
+                            self._section("Размер и положение", [tool_head, self._tool_stack, self.r_reset]),
                             self._section("Что печатать", [self.r_voids])]
-        self._add_page("model", [self._section("Деталь", [self.r_file]), *self._model_rows])
+        self._add_page("model", self._model_rows)
 
     def tool_mode(self) -> str:
         return str(self.tool.currentData())
@@ -837,28 +900,37 @@ class ProcessSettingsPanel(QWidget):
         self.r_virtual.setVisible(False)          # only after a computation
         self.tile_match = _Tile("совпадение")
         self.tile_tol = _Tile("запас экспозиции")
-        self.tile_time = _Tile("время печати")
-        self.tile_frames = _Tile("кадров")
-        self.stale_label = QLabel(tr("Деталь или настройки изменились: прошлый результат устарел."))
-        self.stale_label.setObjectName("warnLine")
-        self.stale_label.setWordWrap(True)
-        self.stale_label.setVisible(False)
-        # Notes from the engine: folded into one line, opened on demand.
-        self.warnings_toggle = QPushButton()
-        self.warnings_toggle.setObjectName("smallLink")
-        self.warnings_toggle.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.warnings_toggle.setProperty("_spinslicer_skip_text_translation", True)
-        self.warnings_toggle.clicked.connect(self._flip_warnings)
-        self.warnings_label = QLabel()
-        self.warnings_label.setObjectName("rowEffect")
-        self.warnings_label.setWordWrap(True)
-        self.warnings_label.setProperty("_spinslicer_skip_text_translation", True)
-        self.warnings_label.setVisible(False)
         self.calc_settings = QLabel()
         self.calc_settings.setObjectName("rowEffect")
         self.calc_settings.setWordWrap(True)
         self.calc_settings.setProperty("_spinslicer_skip_text_translation", True)
-        again = QPushButton(tr("пересчитать с другими параметрами"))
+        details = QWidget()
+        details_layout = QGridLayout(details)
+        details_layout.setContentsMargins(0, 4, 0, 4)
+        details_layout.setHorizontalSpacing(12)
+        details_layout.setVerticalSpacing(8)
+        details_layout.setColumnStretch(0, 1)
+        self._result_details: dict[str, tuple[QLabel, QLabel]] = {}
+        for row, (key, title) in enumerate((
+            ("missing", "Незатвердевший объём"),
+            ("extra", "Лишний затвердевший объём"),
+            ("volume_error", "Ошибка объёма по модели"),
+            ("offset", "Сдвиг поверхности при −5% / +5%"),
+            ("time", "Время засветки"),
+            ("range", "Диапазон времени"),
+            ("turns", "Обороты колбы"),
+        )):
+            label = QLabel(tr(title))
+            label.setWordWrap(True)
+            value = QLabel()
+            value.setObjectName("resultValue")
+            value.setWordWrap(True)
+            value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            value.setProperty("_spinslicer_skip_text_translation", True)
+            details_layout.addWidget(label, row, 0)
+            details_layout.addWidget(value, row, 1)
+            self._result_details[key] = label, value
+        again = QPushButton(tr("Изменить параметры"))
         again.setObjectName("smallLink")
         again.setCursor(Qt.CursorShape.PointingHandCursor)
         again.clicked.connect(self.review_parameters)
@@ -867,33 +939,35 @@ class ProcessSettingsPanel(QWidget):
         rl.setContentsMargins(0, 0, 0, 0)
         rl.setSpacing(8)
         rl.addWidget(self.calc_settings)
-        rl.addWidget(_tiles([self.tile_match, self.tile_tol, self.tile_time, self.tile_frames]))
-        rl.addWidget(self.warnings_toggle, 0, Qt.AlignmentFlag.AlignLeft)
-        rl.addWidget(self.warnings_label)
+        rl.addWidget(_tiles([self.tile_match, self.tile_tol]))
+        rl.addWidget(details)
         rl.addWidget(self.r_virtual)
         rl.addWidget(again, 0, Qt.AlignmentFlag.AlignLeft)
         self.results_box = results
 
-        self.game = PixelGame()
-        self.game_title = QLabel(tr("Пока ждёте — засвети деталь сами"))
-        self.game_title.setObjectName("rowLabel")
-        self.game_title.setProperty("_spinslicer_skip_text_translation", True)
-        game_body = QWidget()
-        gl = QVBoxLayout(game_body)
-        gl.setContentsMargins(0, 0, 0, 0)
-        gl.setSpacing(6)
-        gl.addWidget(self.game_title)
-        gl.addWidget(self._arcade(self.game))
-        # Before the run: the parameters. During it: only the game. After it: the result, then the game.
-        self.calc_block = self._section("Параметры расчёта", [self.stale_label, self.r_grid, self.r_frames])
-        self.game_box = self._section("Игра", [game_body])
-        self.result_block = self._section("Результат", [results])
-        self._add_page("light", [self.calc_block, self.result_block, self.game_box])
-        self._show_light_stage()
+        self.calc_progress_label = QLabel()
+        self.calc_progress_label.setObjectName("progStage")
+        self.calc_progress_label.setProperty("_spinslicer_skip_text_translation", True)
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 1000)
+        self.progress_bar.setTextVisible(False)
+        progress = QWidget()
+        progress_layout = QVBoxLayout(progress)
+        progress_layout.setContentsMargins(0, 0, 0, 0)
+        progress_layout.setSpacing(12)
+        progress_layout.addWidget(self.calc_progress_label)
+        progress_layout.addWidget(self.progress_bar)
+        progress_layout.addWidget(self._secondary("Остановить", "generate"), 0, Qt.AlignmentFlag.AlignLeft)
+        self.calc_progress = progress
 
-    def _flip_warnings(self) -> None:
-        self.warnings_label.setVisible(not self.warnings_label.isVisible())
-        self._refresh_plan()
+        self.game = PixelGame()
+        self.game.setMinimumWidth(280)
+        self.game.setMaximumWidth(380)
+        self.game_box = self._arcade(self.game)
+        self.calc_block = self._section("Параметры расчёта", [self.r_grid, self.r_frames])
+        self.result_block = self._section("Результат", [results])
+        self._add_page("light", [self.calc_block, self.calc_progress, self.result_block, self.game_box])
+        self._show_light_stage()
 
     def review_parameters(self) -> None:
         """"Пересчитать": the parameters (and the game) again, the result stays until a new run."""
@@ -912,23 +986,26 @@ class ProcessSettingsPanel(QWidget):
 
         # The printer, as on Settings → Принтер: its light and what it is doing.
         card = QFrame()
-        card.setObjectName("statTile")     # one special thing on the page: it stays a card
+        card.setObjectName("statTile")
         card.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
-        cl = QHBoxLayout(card)
-        cl.setContentsMargins(16, 12, 16, 12)
-        cl.setSpacing(10)
+        card_layout = QVBoxLayout(card)
+        card_layout.setContentsMargins(12, 12, 12, 12)
+        card_layout.setSpacing(8)
+        status = QHBoxLayout()
+        status.setSpacing(8)
         self.print_dot = _StatusDot()
         self.print_printer = QLabel(tr("Принтер не подключён"))
         self.print_printer.setObjectName("printerState")
         self.print_printer.setWordWrap(True)
         self.print_printer.setProperty("_spinslicer_skip_text_translation", True)
-        cl.addWidget(self.print_dot, 0, Qt.AlignmentFlag.AlignVCenter)
-        cl.addWidget(self.print_printer, 1)
+        status.addWidget(self.print_dot, 0, Qt.AlignmentFlag.AlignVCenter)
+        status.addWidget(self.print_printer, 1)
+        card_layout.addLayout(status)
         self.print_connect = self._secondary("Подключить", "printer_connect")
-        cl.addWidget(self.print_connect, 0, Qt.AlignmentFlag.AlignVCenter)
+        card_layout.addWidget(self.print_connect, 0, Qt.AlignmentFlag.AlignLeft)
         to_printer = self._link("настройки принтера", "goto:setup")
         to_printer.clicked.connect(lambda: self.show_setup_tab("printer"))
-        cl.addWidget(to_printer, 0, Qt.AlignmentFlag.AlignVCenter)
+        card_layout.addWidget(to_printer, 0, Qt.AlignmentFlag.AlignLeft)
         self.print_to_settings = to_printer
         self.printer_card = card
 
@@ -936,8 +1013,6 @@ class ProcessSettingsPanel(QWidget):
         self.ptile_revs = _Tile("оборотов")
         self.ptile_tol = _Tile("запас")
         self.ptile_fps = _Tile("кадры")
-        self.plan_label = QLabel(tr("Сначала рассчитай свет."))    # the old text plan, kept for callers
-        self.plan_label.setVisible(False)
         # The dose card (video_tab.DoseCard) is put here by the main window: its slider
         # is the print exposure, and the numbers above follow it.
         self.dose_slot = QWidget()
@@ -947,16 +1022,25 @@ class ProcessSettingsPanel(QWidget):
         self._exposure = 1.0
         self._projecting: Optional[tuple[float, float]] = None
         self._build_dock()
-        self._add_page("print", [self.printer_card,
-                                 _tiles([self.ptile_time, self.ptile_revs, self.ptile_tol, self.ptile_fps], 4),
-                                 self._section("Доза", [self.dose_slot, self.plan_label])], footer=self._dock)
+        self.print_results = QWidget()
+        result_layout = QVBoxLayout(self.print_results)
+        result_layout.setContentsMargins(0, 0, 0, 0)
+        result_layout.setSpacing(16)
+        result_layout.addWidget(_tiles([self.ptile_time, self.ptile_revs, self.ptile_tol, self.ptile_fps]))
+        result_layout.addWidget(self._section("Доза", [self.dose_slot]))
+        self._add_page("print", [
+            self._group([self.printer_card, self.checks, self.prog_card, self.stop_link]),
+            self.print_results,
+        ])
+        self.set_printer_connected(False)
 
     def _build_dock(self) -> None:
-        """The two ways to print: over the network on the SpinPrinter, or a .spin on a USB stick.
-        The others (the projector of this computer, MP4, PNG, a folder) are small links under them."""
+        """Pin the two print actions and the output menu below the scroll area."""
         self._dock = QWidget()
+        self._dock.setObjectName("printDock")
+        self._dock.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         dock_l = QVBoxLayout(self._dock)
-        dock_l.setContentsMargins(0, 0, 0, 0)
+        dock_l.setContentsMargins(20, 8, 20, 16)
         dock_l.setSpacing(8)
         buttons = QWidget()
         bl = QHBoxLayout(buttons)
@@ -967,15 +1051,13 @@ class ProcessSettingsPanel(QWidget):
         self.stick_button = self._secondary("На флешку", "spin_stick")
         bl.addWidget(self.print_button, 3)
         bl.addWidget(self.stick_button, 2)
-        self.r_spin = self._row("", None, "")
-        self.r_spin.setObjectName("printStatus")
         self.stop_link = self._link("остановить печать", "spin_stop")
         self.stop_link.setVisible(False)
         # before sending: what the slicer can check against the connected printer
         self.checks = QLabel()
         self.checks.setObjectName("printChecks")
         self.checks.setWordWrap(True)
-        self.checks.setTextFormat(Qt.TextFormat.RichText)
+        self.checks.setTextFormat(Qt.TextFormat.PlainText)
         self.checks.setProperty("_spinslicer_skip_text_translation", True)
         self.checks.setVisible(False)
         # while printing: the stage, a bar, turn and time, and a Stop that can be found
@@ -988,6 +1070,7 @@ class ProcessSettingsPanel(QWidget):
         top = QHBoxLayout()
         self.prog_stage = QLabel()
         self.prog_stage.setObjectName("progStage")
+        self.prog_stage.setWordWrap(True)
         self.prog_stage.setProperty("_spinslicer_skip_text_translation", True)
         self.prog_stop = self._secondary("Стоп", "spin_stop")
         self.prog_stop.setObjectName("dangerAction")
@@ -1001,36 +1084,31 @@ class ProcessSettingsPanel(QWidget):
         pl.addWidget(self.prog_bar)
         self.prog_detail = QLabel()
         self.prog_detail.setObjectName("tileNote")
+        self.prog_detail.setWordWrap(True)
         self.prog_detail.setProperty("_spinslicer_skip_text_translation", True)
         pl.addWidget(self.prog_detail)
         self.prog_card = prog
         prog.setVisible(False)
-        more = QWidget()
-        ml = QHBoxLayout(more)
-        ml.setContentsMargins(0, 0, 0, 0)
-        ml.setSpacing(4)
-        self.more_links = [self._small_link("на проектор этого компьютера", "projector"),
-                           self._small_link("видео MP4", "export"),
-                           self._small_link("кадры PNG", "open_frames"),
-                           self._small_link(".spin в папку", "spin_export")]
-        for i, link in enumerate(self.more_links):
-            if i:
-                dot = QLabel("·")
-                dot.setObjectName("smallDot")
-                ml.addWidget(dot)
-            ml.addWidget(link)
-        ml.addStretch(1)
-        dock_l.addWidget(self.checks)
-        dock_l.addWidget(self.prog_card)
+        self.output_button = QPushButton(tr("Экспорт и проектор"))
+        self.output_button.setObjectName("compactAction")
+        self.output_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        output_menu = QMenu(self.output_button)
+        for label, action in (
+            ("на проектор этого компьютера", "projector"),
+            ("видео MP4", "export"),
+            ("кадры PNG", "open_frames"),
+            (".spin в папку", "spin_export"),
+        ):
+            item = QAction(tr(label), output_menu)
+            item.triggered.connect(lambda _checked=False, key=action: self.actionRequested.emit(key))
+            output_menu.addAction(item)
+        self.output_button.setMenu(output_menu)
         dock_l.addWidget(buttons)
-        dock_l.addWidget(self.r_spin)
-        dock_l.addWidget(self.stop_link, 0, Qt.AlignmentFlag.AlignLeft)
-        dock_l.addWidget(more)
+        dock_l.addWidget(self.output_button, 0, Qt.AlignmentFlag.AlignLeft)
         self._dock.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Minimum)
         dock_l.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
         self._printer_on = False
         self._print_status = ("", False)
-        self.set_printer_connected(False)
 
     def attach_dose_card(self, card: QWidget) -> None:
         """Show the dose card on the print page; its slider sets the print exposure."""
@@ -1352,7 +1430,7 @@ class ProcessSettingsPanel(QWidget):
         self.actionRequested.emit("printer_disconnect" if self._printer_on else "printer_connect")
 
     def set_print_status(self, text: str, warn: bool = False, stoppable: bool = False) -> None:
-        """What the print sent to the printer is doing, under the Print button ("" = the usual hint)."""
+        """Report the latest printer or export message."""
         self._print_status = (text, warn)
         self.stop_link.setVisible(stoppable)
         self._refresh_print_buttons()
@@ -1411,36 +1489,20 @@ class ProcessSettingsPanel(QWidget):
         return bool(self._output_dir) and not self._frames_outdated() and not self._running
 
     def _refresh_print_buttons(self) -> None:
-        """Print needs frames and a connected printer, the stick only frames; the line under the
-        buttons says what is missing instead of leaving a grey button to guess at."""
+        """Only show results and output actions for current frames."""
         ready = self._frames_ready()
-        printing = hasattr(self, "prog_card") and not self.prog_card.isHidden()
+        printing = not self.prog_card.isHidden()
+        self._dock.setVisible(self._page == "print" and ready)
+        self.print_results.setVisible(ready)
         self.print_button.setEnabled(ready and self._printer_on and not printing)
         self.stick_button.setEnabled(ready)
-        for link in self.more_links:
-            link.setEnabled(ready)
-        text, warn = self._print_status
-        if not text and printing:
-            text = " "  # the progress card says it all
-        if not text:
-            if not self._output_dir:
-                text = "сначала рассчитай свет"
-            elif self._frames_outdated():
-                text, warn = "кадры устарели — пересчитай свет", True
-            elif not self._printer_on:
-                text = "принтер не подключён: Настройки → Принтер. На флешку можно и так"
-            else:
-                text = "файл уйдёт на принтер, его экран спросит «Печатать?»"
-        self.r_spin.set_effect(text, warn)
-        self.print_button.setToolTip("" if self._printer_on else tr("Подключи принтер: Настройки → Принтер"))
-        checks = self.print_checks() if (self._printer_on and ready and not self.prog_card.isVisible()) else []
-        self.checks.setVisible(bool(checks))
-        if checks:
-            from spinslicer.theme import current
-            p = current()
-            self.checks.setText("<br>".join(
-                f"<span style='color:{p.muted if ok else p.warn}'>{'✓' if ok else '!'}</span>&nbsp; "
-                f"<span style='color:{p.text if ok else p.warn}'>{text}</span>" for ok, text in checks))
+        self.print_button.setToolTip(tr("файл уйдёт на принтер, его экран спросит «Печатать?»") if self._printer_on
+                                     else tr("Подключи принтер: Настройки → Принтер"))
+        checks = self.print_checks() if self._printer_on and ready and not printing else []
+        passed = [text for ok, text in checks if ok]
+        self.checks.setVisible(bool(passed))
+        self.checks.setText("\n".join(f"✓ {text}" for text in passed))
+        self._refresh_notifications()
 
     def printer_values(self) -> dict[str, float]:
         """This slicer's printer settings, in printer_link.profile_settings keys (to write back)."""
@@ -1462,17 +1524,41 @@ class ProcessSettingsPanel(QWidget):
         return dose > 0 and self._settings.value(
             "calibration/dose/" + self.exposure_profile(), "") == str(dose)
 
-    def _refresh_calibration_notice(self) -> None:
+    def _calibration_warning(self) -> str:
         if self.projector_irradiance.value() <= 0 or self.alpha_absorption.value() <= 0:
-            message = "Нет расчёта выдержки. Укажите облучённость проектора и поглощение смолы в настройках."
-        elif self.gel_dose.value() <= 0:
-            message = "Выдержка не откалибрована. Напечатайте шкалу дозы в разделе «Смола»."
-        elif not self.exposure_confirmed():
-            message = "Выдержка расчётная. Для этих настроек нет подтверждённой калибровки по шкале дозы."
-        else:
-            message = ""
-        self.calibration_notice.setText(tr(message) if message else "")
-        self.calibration_notice.setVisible(bool(message) and self._page in ("setup", "light", "print"))
+            return "Нет расчёта выдержки. Укажите облучённость проектора и поглощение смолы в настройках."
+        if self.gel_dose.value() <= 0:
+            return "Выдержка не откалибрована. Напечатайте шкалу дозы в разделе «Смола»."
+        if not self.exposure_confirmed():
+            return "Выдержка расчётная. Для этих настроек нет подтверждённой калибровки по шкале дозы."
+        return ""
+
+    def set_calculation_status(self, text: str, warn: bool = False) -> None:
+        self._calculation_status = text, warn
+        self._refresh_notifications()
+
+    def _refresh_notifications(self) -> None:
+        page = self._page
+        plan = self._plan or {}
+        messages: list[tuple[str, bool]] = []
+        if page == "print":
+            messages.append(self._print_status)
+            if self._printer_on and self._frames_ready() and self.prog_card.isHidden():
+                messages.extend((text, True) for ok, text in self.print_checks() if not ok)
+        status, failed = self._calculation_status
+        if not self._running and (page in ("light", "print") or (page == "setup" and
+                                                               (plan.get("calibration") or failed))):
+            if not self._frames_outdated() or failed:
+                messages.append((status, failed))
+        if page in ("light", "print") and not self._running:
+            if self._frames_outdated():
+                messages.append(("Деталь или настройки изменились: прошлый результат устарел.", True))
+            elif self._done:
+                messages.extend((warning, True) for warning in plan.get("warnings", []))
+        if (page == "setup" or (page == "light" and self._has_model and not self._running)
+                or (page == "print" and self._frames_ready())):
+            messages.append((self._calibration_warning(), True))
+        self.notifications.set_messages(list(dict.fromkeys((text, warn) for text, warn in messages if text)))
 
     def printer_profile_id(self) -> str:
         return self._printer_profile_id
@@ -1508,7 +1594,7 @@ class ProcessSettingsPanel(QWidget):
         put("vial_width_px", self.output_res, "колба на экране")
         put("offset_x_px", self.offset_x, "сдвиг по X")
         put("offset_y_px", self.offset_y, "сдвиг по Y")
-        self._refresh_calibration_notice()
+        self._refresh_notifications()
         return changed
 
     def canvas_geometry(self) -> CanvasGeometry:
@@ -1588,11 +1674,8 @@ class ProcessSettingsPanel(QWidget):
         self.r_diameter.set_effect(f"зона печати Ø {f(v['zone'], 0)} мм · воксель {f(v['voxel'], 2)} мм")
         self.r_wall.set_effect(f"внутри Ø {f(v['inner'], 0)} мм — столько занимает смола")
         self.r_bath.set_effect(
-            f"в жидкости n = {f(self.n_liquid.value(), 2)} луч почти не гнётся: кадры без искажений" if bath
-            else f"в воздухе колба работает как линза: кадры специально растянуты, печатается только центр "
-                 f"Ø {f(v['zone'], 0)} мм. Ванна лучше.", warn=not bath)
-        cone = self.rays.value_int() == 1
-        self.r_throw.setVisible(cone)
+            "Жидкость с близким к смоле показателем преломления уменьшает искажения от стенки колбы." if bath
+            else f"Слайсер учитывает преломление в колбе. Зона печати Ø {f(v['zone'], 0)} мм.")
         self.r_nliquid.setVisible(bath)
         vial_h = self.diameter.value() * VAT_HEIGHT_RATIO
         self.r_field.set_effect(
@@ -1620,8 +1703,8 @@ class ProcessSettingsPanel(QWidget):
                     f"до оси ≈ {f(dist, 0)} мм · по высоте у краёв детали размытие до {f(smear, 2)} мм"
                     + (" — поставь проектор дальше" if smear > v["voxel"] * 2 else ""),
                     warn=smear > v["voxel"] * 2)
-        self.r_rays.set_effect("движок трассирует расходящиеся лучи (как у обычного объектива)" if cone
-                               else "конус проектора проходит линзу Френеля и становится параллельным")
+        self.r_rays.set_effect("Расчёт для расходящихся лучей штатного объектива." if cone
+                               else "Расчёт для параллельных лучей после линзы.")
         blur = self.projector_blur.value()
         self.r_blur.set_effect("проектор резкий — кадры как есть" if blur <= 0
                                else f"кадры подрезкиваются под размытие {f(blur, 2)} мм")
@@ -1631,7 +1714,6 @@ class ProcessSettingsPanel(QWidget):
         con = self.projector_contrast.value()
         self.r_contrast.set_effect("0 — идеальный чёрный" if con <= 0
                                    else f"чёрный пиксель светит {f(100.0 / con, 2)} % от белого")
-        self._refresh_calibration_notice()
         irr = self.projector_irradiance.value()
         self.r_irr.set_effect("0 — время печати не считается" if irr <= 0 else "время печати считается из неё",
                               warn=irr <= 0)
@@ -1694,34 +1776,25 @@ class ProcessSettingsPanel(QWidget):
     def _refresh_action(self) -> None:
         page = self._page
         self.todo.setText(tr(self._todo()))
-        self.progress_bar.setVisible(self._running)
         self.action_btn.setEnabled(True)
+        self.action_sub.clear()
         if page == "setup":
             self.action_btn.setText(tr("Готово — к модели"))
-            self.action_sub.setText(tr("всё сохраняется само"))
         elif page == "model":
-            if not self._has_model:
-                self.action_btn.setText(tr("Загрузить STL"))
-                self.action_sub.setText(tr("или перетащи файл на сцену"))
-            elif not self._fits:
+            if not self._fits:
                 self.action_btn.setText(tr("Сначала умести деталь"))
                 self.action_btn.setEnabled(False)
                 self.action_sub.setText(tr("уменьши масштаб или возьми колбу шире"))
             else:
                 self.action_btn.setText(tr("Дальше — свет →"))
-                self.action_sub.setText("")
         elif page == "light":
-            if self._running:
-                self.action_btn.setText(tr("Остановить"))
-                self.action_sub.setText(tr("считаю кадры…"))
-            elif self._done and not self._review:
+            if self._done and not self._review:
                 self.action_btn.setText(tr("Дальше — печать →"))
-                self.action_sub.setText(tr(f"готово · {self.frames.value_int()} кадров"))
             else:
                 self.action_btn.setText(tr("Рассчитать свет"))
                 self.action_btn.setEnabled(self._has_model)
-                self.action_sub.setText(tr(f"≈ {self._secs(self.derived()['calc_s'])} на обычном компьютере"
-                                           if self._has_model else "сначала загрузи модель"))
+                if not self._has_model:
+                    self.action_sub.setText(tr("сначала загрузи модель"))
         elif self._projecting is not None:
             elapsed, total = self._projecting
             self.action_btn.setText(tr("Остановить засветку"))
@@ -1729,17 +1802,18 @@ class ProcessSettingsPanel(QWidget):
                                     else tr("идёт засветка · Esc на проекторе — стоп"))
         elif self._frames_outdated():
             self.action_btn.setText(tr("Пересчитать свет"))
-            self.action_sub.setText(tr("старые кадры не подходят к новым настройкам"))
+        elif not self._has_model:
+            self.action_btn.setText(tr("К модели"))
         else:
-            self.action_btn.setText(tr("Рассчитать свет →"))
-            self.action_sub.setText(tr("без кадров печатать нечего"))
-        # The print page has its own buttons (network, stick); the big action shows there only to
-        # stop this computer's projector or to send you back to compute the light.
-        on_print = page == "print"
-        print_ready = self._frames_ready() and self._projecting is None
-        self._foot.setVisible(not (on_print and print_ready))
+            self.action_btn.setText(tr("К расчёту света"))
+        self.action_sub.setVisible(bool(self.action_sub.text()))
+        self._foot.setVisible(
+            (page == "setup")
+            or (page == "model" and self._has_model)
+            or (page == "light" and not self._running)
+            or (page == "print" and (not self._frames_ready() or self._projecting is not None))
+        )
         if hasattr(self, "_dock"):
-            self._dock.setVisible(on_print)
             self._refresh_print_buttons()
         for row in self._model_rows:
             row.setVisible(self._has_model)
@@ -1750,24 +1824,17 @@ class ProcessSettingsPanel(QWidget):
         fps = self.frame_rate_hz_value()
         frames = self.frames.value_int()
         self.ptile_fps.set(f"{f(fps)} {tr('Гц')}", f"{frames} {tr('на оборот')}")
+        self._refresh_calculation_result(plan or {})
         if not plan:
-            self.plan_label.setText(tr("Сначала рассчитай свет."))
+            self._print_revs = None
             for tile in (self.ptile_time, self.ptile_revs, self.ptile_tol):
                 tile.set("—")
             return
-        vp = plan.get("virtual_print") or {}
-        iou = vp.get("iou")
-        self.tile_match.set(f"{f(100 * iou)} %" if iou is not None else "—",
-                            ("почти идеально" if iou > 0.98 else "можно точнее") if iou is not None else "")
         tol = float(plan.get("exposure_tolerance_pct", 0.0))
-        tol_note = "ошибиться сложно" if tol >= 4 else ("нужна калибровка" if tol > 0 else "увеличь сетку")
-        self.tile_tol.set(f"± {f(tol)} %" if tol > 0 else tr("нет"), tol_note, warn=0 < tol < 3)
         self.ptile_tol.set(f"± {f(tol)} %" if tol > 0 else tr("нет"), "", warn=0 < tol < 3)
-        self.tile_frames.set(f"{frames}", f"{tr('шаг')} {f(360.0 / frames)}°")
         if "frame_exposure_total_s" in plan:
             revs = float(plan["frame_exposure_total_s"]) * fps
             total = revs * frames / fps
-            self.tile_time.set(self._secs(total), f"{f(revs)} {tr('оборота')}")
             # On the print page: the time the projector will actually run.
             scale = self._exposure / max(self.brightness_factor(), 0.05)
             notes = []
@@ -1777,20 +1844,54 @@ class ProcessSettingsPanel(QWidget):
                 notes.append(f"{tr('яркость')} {round(self.brightness_factor() * 100)} %")
             self.ptile_time.set(self._secs(total * scale), " · ".join(notes))
             self.ptile_revs.set(f(revs * scale))
-            self._print_revs: Optional[float] = revs * scale
+            self._print_revs = revs * scale
         else:
             self._print_revs = None
             # Not a sentence in place of a number: a dash, and where to fix it.
-            self.tile_time.set("—", "нужны поглощение, облучённость и доза: Настройки")
             self.ptile_time.set("—", "нужны данные смолы")
             self.ptile_revs.set("—")
-        warnings = [tr(w) for w in (plan.get("warnings") or [])]
-        self.warnings_label.setText("\n".join(f"• {w}" for w in warnings))
-        n = len(warnings)
-        self.warnings_toggle.setVisible(bool(n))
-        shown = self.warnings_label.isVisible()
-        self.warnings_toggle.setText(tr("скрыть замечания") if shown else f"{tr('замечаний')}: {n} · {tr('показать')}")
-        self.plan_label.setText(tr("Готово."))
+
+    def _refresh_calculation_result(self, plan: dict) -> None:
+        if self._result_sampling is not None:
+            grid, frames = self._result_sampling
+            quality = tr({128: "Быстро", 256: "Норма", 384: "Точно"}.get(grid, ""))
+            self.calc_settings.setText(
+                f"{tr('Качество')} {quality} · {tr('сетка')} {grid} · "
+                f"{tr('кадров')} {frames} · {tr('шаг')} {num(360.0 / frames)}°")
+
+        virtual = plan.get("virtual_print") or {}
+        iou = virtual.get("iou")
+        self.tile_match.set(f"{num(100 * iou)} %" if iou is not None else "—")
+        tolerance = plan.get("exposure_tolerance_pct")
+        tolerance_text = "—" if tolerance is None else f"± {num(tolerance)} %" if tolerance > 0 else tr("нет")
+        self.tile_tol.set(tolerance_text, warn=tolerance is not None and 0 < tolerance < 3)
+
+        values = {}
+        best = virtual.get("best") or {}
+        for key, source in (("missing", "missing_pct"), ("extra", "extra_pct")):
+            if source in best:
+                values[key] = f"{num(best[source], 2)} %"
+        if not best and "misprinted_volume_pct" in plan and not plan.get("calibration"):
+            values["volume_error"] = f"{num(plan['misprinted_volume_pct'], 2)} %"
+        minus = (virtual.get("minus5") or {}).get("offset_mm")
+        plus = (virtual.get("plus5") or {}).get("offset_mm")
+        if minus is not None and plus is not None:
+            offsets = [f"{'+' if offset > 0 else ''}{num(offset, 2)}" for offset in (minus, plus)]
+            values["offset"] = tr("{lower} / {upper} мм").format(lower=offsets[0], upper=offsets[1])
+        if "print_time_s" in plan:
+            values["time"] = tr("{value} с").format(value=num(plan["print_time_s"]))
+        elif plan:
+            values["time"] = tr("Не рассчитано")
+        if "print_time_min_s" in plan and "print_time_max_s" in plan:
+            values["range"] = tr("{lower}–{upper} с").format(
+                lower=num(plan["print_time_min_s"]), upper=num(plan["print_time_max_s"]))
+        if "revolutions" in plan:
+            values["turns"] = num(plan["revolutions"])
+        for key, (label, value) in self._result_details.items():
+            text = values.get(key, "")
+            label.setVisible(bool(text))
+            value.setText(text)
+            value.setVisible(bool(text))
 
     # ------------------------------------------------------------- state from the app
     def show_page(self, key: str) -> None:
@@ -1801,10 +1902,7 @@ class ProcessSettingsPanel(QWidget):
             return
         self._page = key
         self._stack.setCurrentWidget(self._pages[key])
-        self._refresh_calibration_notice()
-        step, title = PAGES[key]
-        self.step_label.setText(tr(step))
-        self.title.setText(tr(title))
+        self.title.setText(tr(PAGES[key]))
         self._refresh_action()
         self.pageChanged.emit(key)
 
@@ -1815,6 +1913,8 @@ class ProcessSettingsPanel(QWidget):
         """Rebuild every text the panel composes itself, after the language changed."""
         if self._model_info_args is not None:
             self.set_model_info(*self._model_info_args)
+        if self._running:
+            self._refresh_progress_label()
         self.show_page(self._page)
         if self._fit_text:
             self.set_fit(self._fits, self._fit_text)
@@ -1849,18 +1949,14 @@ class ProcessSettingsPanel(QWidget):
         self._has_model = size_mm is not None
         self._model_height_mm = float(size_mm[2]) if size_mm is not None else None
         f = self._f
-        if size_mm is None:
-            self.r_file.label.setText(tr("Модель не загружена"))
-            self.r_file.set_effect("STL-файл детали")
-            self.load_link.setText(tr("загрузить STL"))
-        else:
+        if size_mm is not None:
             self.r_file.label.setText(name)
             faces_text = f"{faces:,}".replace(",", " ")
             self.r_file.set_effect(f"{f(size_mm[0])} × {f(size_mm[1])} × {f(size_mm[2])} мм · {faces_text} треугольников")
-            self.load_link.setText(tr("заменить"))
             with QSignalBlocker(self.scale):
                 self.scale.setValue(scale_pct)
             self.r_scale.set_effect("100 % — как в файле")
+        self._show_light_stage()
         self._refresh_action()
 
     def set_fit(self, ok: bool, text: str) -> None:
@@ -1870,31 +1966,30 @@ class ProcessSettingsPanel(QWidget):
         self._refresh_action()
 
     def set_running(self, running: bool, progress: float = 0.0) -> None:
-        was = self._running
+        if running and not self._running:
+            self._calculation_status = ("", False)
         self._running = running
-        self.progress_bar.setValue(int(max(0.0, min(1.0, progress)) * 1000))
         if running:
             self._done = False
             self._review = False
-            if not was:
-                self.game_title.setText(tr("Пока считается — засвети деталь сами"))
-        elif was:
-            self.game_title.setText(tr("Пока ждёте — засвети деталь сами"))
+            self.progress_bar.setValue(round(max(0.0, min(1.0, progress)) * 1000))
+            self._refresh_progress_label()
         self.r_virtual.setVisible(not running and self._virtual_ready)
         self.r_comp.setVisible(not running and self.projector_blur.value() > 0)
         self._show_light_stage()
         self._refresh_action()
 
     def _show_light_stage(self) -> None:
-        """Before the run: only the parameters. During it: the parameters are gone, the game shows.
-        After: the result and the game. After "пересчитать": the parameters again, no game."""
         running = self._running
         result = self._done and not running and not self._review
         self.calc_block.setVisible(not running and not result)
-        self.game_box.setVisible(running or result)
-        self.game.setMaximumWidth(16777215 if running else 380)
+        self.calc_progress.setVisible(running)
         self.result_block.setVisible(result)
-        self.stale_label.setVisible(self._stale and not running)
+        self.game_box.setVisible(self._has_model or running or result)
+
+    def _refresh_progress_label(self) -> None:
+        self.calc_progress_label.setText(tr("Считаю кадры · {progress}%").format(
+            progress=self.progress_bar.value() // 10))
 
     def set_results(self, plan: dict | None, output_dir: str) -> None:
         self._plan = plan
@@ -1902,13 +1997,9 @@ class ProcessSettingsPanel(QWidget):
         self._done = True
         self._review = False
         self._stale = False
+        self._calculation_status = ("Расчёт завершён.", False)
+        self._result_sampling = self.grid_res.value_int(), self.frames.value_int()
         self._refresh_plan()
-        # What this result was calculated with: quality, grid, frames per turn, step between frames.
-        v = self.derived()
-        quality = {128: tr("Быстро"), 256: tr("Норма"), 384: tr("Точно")}.get(self.grid_res.value_int(), "")
-        self.calc_settings.setText(
-            f"{tr('Качество')} {quality} · {tr('сетка')} {self.grid_res.value_int()} · "
-            f"{tr('кадров')} {self.frames.value_int()} · {tr('шаг')} {self._f(v['step'])}°")
         self._show_light_stage()
         self._refresh_action()
 
@@ -1968,7 +2059,7 @@ class ProcessSettingsPanel(QWidget):
         elif self._projecting is not None:
             self.actionRequested.emit("stop_projector")
         else:
-            self.actionRequested.emit("goto:light")
+            self.actionRequested.emit("goto:light" if self._has_model else "goto:model")
 
     def refresh_theme(self) -> None:
         self._refresh()

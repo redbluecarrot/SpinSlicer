@@ -504,7 +504,10 @@ class SlicerTab(QWidget):
         if not preflight.ok:
             self.progress.emit(0.0, tr("Проверка модели не пройдена."))
             self.logMessage.emit(f"{tr('ОШИБКА проверки модели: ')}{'; '.join(preflight.errors)}")
-            QMessageBox.critical(self, tr("Модель не готова к слайсингу"), report_text)
+            if self.receivers(self.resultsReady):
+                self._process_panel.set_calculation_status(report_text, warn=True)
+            else:
+                QMessageBox.critical(self, tr("Модель не готова к слайсингу"), report_text)
             return
         if preflight.warnings:
             self.logMessage.emit("Предупреждения preflight: " + "; ".join(preflight.warnings))
@@ -551,7 +554,7 @@ class SlicerTab(QWidget):
                                    panel.gel_dose.value, panel.gel_dose.setValue, self,
                                    exposure_profile=panel.exposure_profile)
         dialog.exec()
-        panel._refresh_calibration_notice()
+        panel._refresh_notifications()
         panel.settingsChanged.emit()
 
     def _start_calibration(self) -> None:
@@ -637,7 +640,10 @@ class SlicerTab(QWidget):
                 plan = None
         self.virtualAvailable.emit(has_virtual)
         self.resultsReady.emit(plan, out_dir)
-        if not getattr(self, "_calibration_run", False) and self.receivers(self.resultsReady) > 0:
+        if self.receivers(self.resultsReady):
+            if self._calibration_run:
+                self._process_panel.set_calculation_status(
+                    "Напечатай эти кадры, затем открой «Калибровка» и укажи самый короткий затвердевший столбик.")
             return
         message = f"{tr('Сохранено')} {num_frames} {tr('кадров в:')}\n{out_dir}"
         if plan_text:
@@ -650,12 +656,17 @@ class SlicerTab(QWidget):
 
     def _on_generation_failed(self, msg: str) -> None:
         self.progress.emit(0.0, "Ошибка генерации.")
-        self.logMessage.emit("ОШИБКА генерации: " + msg.splitlines()[0])
-        QMessageBox.critical(self, tr("Ошибка генерации проекций"), msg)
+        self.logMessage.emit("ОШИБКА генерации: " + msg.partition("\n")[0])
+        if self.receivers(self.resultsReady):
+            self._process_panel.set_calculation_status(msg or "Ошибка генерации проекций", warn=True)
+        else:
+            QMessageBox.critical(self, tr("Ошибка генерации проекций"), msg)
 
     def _on_generation_cancelled(self) -> None:
         self.progress.emit(0.0, "Отменено пользователем.")
         self.logMessage.emit("Генерация отменена пользователем.")
+        if self.receivers(self.resultsReady):
+            self._process_panel.set_calculation_status("Отменено пользователем.")
 
     def _on_generation_thread_finished(self) -> None:
         self.runningChanged.emit(False)

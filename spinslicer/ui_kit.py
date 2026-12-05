@@ -554,9 +554,8 @@ class SettingRow(QWidget):
 
 
 def section_head(text: str) -> QLabel:
-    label = QLabel(tr(text).upper())
+    label = QLabel(tr(text))
     label.setObjectName("sectionHead")
-    label.setProperty("_i18n_upper", text)        # re-rendered in capitals on a language switch
     return label
 
 

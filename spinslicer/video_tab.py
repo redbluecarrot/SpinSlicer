@@ -149,7 +149,7 @@ class ScreenPreview(QWidget):
 class _DoseMap(QWidget):
     """The round map of the middle layer (painted by DoseCard's data)."""
 
-    SIDE = 156
+    SIDE = 132
 
     def __init__(self, card: "DoseCard") -> None:
         super().__init__(card)
@@ -215,6 +215,7 @@ class DoseCard(QWidget):
         self.sub.setObjectName("rowEffect")
         self.exposure_label = QLabel()
         self.exposure_label.setObjectName("rowLabel")
+        self.exposure_label.setWordWrap(True)
         self.exposure_label.setProperty("_spinslicer_skip_text_translation", True)
         self.slider = QSlider(Qt.Orientation.Horizontal)
         self.slider.setRange(70, 130)
@@ -229,6 +230,7 @@ class DoseCard(QWidget):
         self.legend.setObjectName("rowEffect")
         self.legend.setWordWrap(True)
         for widget in (self.title, self.sub):
+            widget.setWordWrap(True)
             col.addWidget(widget)
         col.addSpacing(4)
         col.addWidget(self.exposure_label)

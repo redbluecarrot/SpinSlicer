@@ -183,9 +183,9 @@ _EN.update({
     "НАСТРОЙКА · ОДИН РАЗ": "SETUP · ONCE",
     "показать ▾": "show ▾", "скрыть ▴": "hide ▴", "мм": "mm", "мВт/см²": "mW/cm²", "мм⁻¹": "mm⁻¹",
     "мДж/см³": "mJ/cm³", "°/с": "°/s",
-    "Диаметр колбы": "Vial diameter", "Стенка": "Wall", "Колба стоит": "The vial sits",
+    "Диаметр колбы": "Vial diameter", "Стенка": "Wall", "Иммерсионная ванна": "Immersion bath",
     "Высота поля": "Field height", "Разрешение проектора": "Projector resolution",
-    "Колба на экране": "Vial on screen", "Лучи проектора": "Projector rays", "Размытие пятна": "Spot blur",
+    "Колба на экране": "Vial on screen", "Линза Френеля": "Fresnel lens", "Размытие пятна": "Spot blur",
     "Поглощение смолы": "Resin absorption", "Преломление смолы": "Resin refraction", "Доза геля": "Gel dose",
     "Калибровка": "Calibration", "Сдвиг картинки по X": "Picture shift X", "Сдвиг картинки по Y": "Picture shift Y",
     "Гамма": "Gamma", "Контраст": "Contrast", "Облучённость": "Irradiance", "n стекла": "Glass n",
@@ -201,8 +201,10 @@ _EN.update({
     "Деталь": "Part", "Проверка": "Check",
     "Показать": "Show", "Вернуться к модели": "Back to the model",
     "Интерфейс": "Interface", "Тонкая настройка": "Fine tuning",
-    "конус проектора проходит линзу Френеля и становится параллельным":
-        "the projector cone passes a Fresnel lens and becomes parallel",
+    "Жидкость с близким к смоле показателем преломления уменьшает искажения от стенки колбы.":
+        "A liquid with a refractive index close to the resin's reduces distortion from the vial wall.",
+    "Расчёт для параллельных лучей после линзы.": "Uses parallel rays after the lens.",
+    "Расчёт для расходящихся лучей штатного объектива.": "Uses diverging rays from the projector's own lens.",
     "загрузить STL": "load STL", "Модель не загружена": "No model loaded", "STL-файл детали": "the part's STL file",
     "Масштаб": "Scale", "Ориентация": "Orientation", "Отверстия и резьба": "Holes and threads",
     "Положение": "Position", "Точная позиция": "Exact position", "Качество": "Quality",
@@ -238,7 +240,6 @@ _EN.update({
     "ниже деталь — меньше слоёв и точнее": "a lower part means fewer layers and more accuracy",
     "в центр": "to centre", "вписать в колбу": "fit into vial", "для первой печати хватит «Норма»": "“Normal” is enough for a first print",
     "разметка колбы": "vial pattern", "тест серого": "gray test",
-    "движок трассирует расходящиеся лучи (как у обычного объектива)": "the engine traces diverging rays (a normal lens)",
     "телецентрический объектив или проектор далеко": "telecentric lens or a far-away projector",
     "проектор резкий — кадры как есть": "sharp projector — frames as they are",
     "время печати считается из неё": "print time is computed from it",
@@ -259,7 +260,7 @@ _EN.update({
     "кадры готовы": "frames ready", "сначала загрузи модель": "load a model first",
     "полноэкранно на второй экран, пиксель в пиксель": "full screen on the second display, pixel for pixel",
     "папка PNG для своего софта показа": "a PNG folder for your own player",
-    "в ванне": "in a bath", "в воздухе": "in air", "параллельные": "parallel", "конусом": "cone",
+    "с ванной": "With bath", "без ванны": "Without bath", "с линзой": "With lens", "без линзы": "Without lens",
     "Колба": "Vial", "Проектор": "Projector", "Смола": "Resin", "Ещё": "More", "Для специалистов": "For experts",
     "как в файле": "as in file", "на бок": "on its side", "на торец": "on its end",
     "Быстро": "Fast", "Норма": "Normal", "Точно": "Fine",
@@ -299,9 +300,8 @@ _EN_TEMPLATES: dict[str, str] = {
     "ШАГ {} ИЗ {}": "STEP {} OF {}",
     "зона печати Ø {} мм · воксель {} мм": "print zone Ø {} mm · voxel {} mm",
     "внутри Ø {} мм — столько занимает смола": "inside Ø {} mm — that much is resin",
-    "в жидкости n = {} луч почти не гнётся: кадры без искажений": "in liquid n = {} the beam hardly bends: frames are undistorted",
-    "в воздухе колба работает как линза: кадры специально растянуты, печатается только центр Ø {} мм. Ванна лучше.":
-        "in air the vial acts as a lens: frames are stretched on purpose and only the centre Ø {} mm prints. A bath is better.",
+    "Слайсер учитывает преломление в колбе. Зона печати Ø {} мм.":
+        "The slicer accounts for refraction in the vial. Print zone Ø {} mm.",
     "печатать можно до {} мм в высоту": "parts up to {} mm tall",
     "печатать можно до {} мм в высоту (ограничивает колба {} мм)": "parts up to {} mm tall (the vial limits it to {} mm)",
     "видео и вывод на проектор — {}×{}, пиксель в пиксель": "video and projector output — {}×{}, pixel for pixel",
@@ -534,6 +534,7 @@ def apply_translations(root: Any) -> None:
     (effects, plans, chips) are additionally rebuilt by their owners afterwards.
     """
     from PyQt6.QtCore import QObject
+    from PyQt6.QtGui import QAction
     from PyQt6.QtWidgets import QAbstractButton, QComboBox, QGroupBox, QLabel, QTabWidget
 
     widgets = [root, *root.findChildren(QObject)]
@@ -550,7 +551,7 @@ def apply_translations(root: Any) -> None:
                 new = tr(str(widget.property("_i18n_upper"))).upper()
             if new != widget.text():
                 widget.setText(new)
-        elif isinstance(widget, QAbstractButton):
+        elif isinstance(widget, (QAbstractButton, QAction)):
             new = _retranslated(widget.text())
             if new != widget.text():
                 widget.setText(new)
@@ -719,6 +720,19 @@ _EN.update({
     "пересчитать с другими параметрами": "compute again with other parameters",
     "Пока ждёте — засвети деталь сами": "While you wait, cure the part yourself",
     "Параметры расчёта": "Calculation parameters", "Игра": "Game",
+    "Считаю кадры · {progress}%": "Computing frames · {progress}%",
+    "Уведомления · {count}": "Notifications · {count}",
+    "Изменить параметры": "Change settings",
+    "Свернуть": "Collapse", "Расчёт завершён.": "Calculation complete.",
+    "Незатвердевший объём": "Uncured volume", "Лишний затвердевший объём": "Extra cured volume",
+    "Ошибка объёма по модели": "Estimated volume error",
+    "Сдвиг поверхности при −5% / +5%": "Surface shift at −5% / +5%",
+    "Время засветки": "Exposure time", "Диапазон времени": "Exposure time range",
+    "Обороты колбы": "Vial turns", "Не рассчитано": "Not calculated",
+    "{lower} / {upper} мм": "{lower} / {upper} mm",
+    "{lower}–{upper} с": "{lower}–{upper} s", "{value} с": "{value} s",
+    "К модели": "Go to model", "К расчёту света": "Go to light calculation",
+    "Экспорт и проектор": "Export and projector",
     "скрыть замечания": "hide the notes", "замечаний": "notes", "показать": "show", "скрыть": "hide",
     "журнал": "log", "скрыть журнал": "hide log", "остановить печать": "stop the print",
     "на проектор этого компьютера": "on this computer's projector", ".spin в папку": ".spin to a folder",
