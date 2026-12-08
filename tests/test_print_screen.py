@@ -146,6 +146,11 @@ def test_light_keeps_results_above_game_and_shows_warnings_in_notifications(tmp_
         assert panel.game_box.isVisible() and panel.calc_progress.isVisible()
         progress_end = panel.calc_progress.geometry().bottom()
         assert 0 < panel.game_box.y() - progress_end <= 24
+        percent_width = panel.calc_progress_value.width()
+        for value in (0.09, 0.99, 1.0):
+            panel.set_running(True, value)
+            app.processEvents()
+            assert panel.calc_progress_value.width() == percent_width
 
         actions: list[str] = []
         panel.actionRequested.connect(actions.append)
@@ -163,6 +168,7 @@ def test_light_keeps_results_above_game_and_shows_warnings_in_notifications(tmp_
 
         panel.set_results({
             "print_time_s": 27.1, "print_time_min_s": 25.2, "print_time_max_s": 29.0, "revolutions": 3.2,
+            "frame_exposure_total_s": 27.1 / panel.frames.value_int(),
             "virtual_print": {
                 "iou": 0.95, "best": {"missing_pct": 1.2, "extra_pct": 3.1},
                 "minus5": {"offset_mm": -0.02}, "plus5": {"offset_mm": 0.03},
@@ -171,10 +177,19 @@ def test_light_keeps_results_above_game_and_shows_warnings_in_notifications(tmp_
         }, str(tmp_path))
         panel.set_running(False)
         app.processEvents()
-        assert panel.result_block.y() < panel.game_box.y()
+        assert panel.virtual_result.y() < panel.game_box.y()
         assert panel._pages["light"].horizontalScrollBar().maximum() == 0
         assert panel._result_details["missing"][1].text() == "1,20 %"
-        assert panel._result_details["time"][1].text() == "27,1 с"
+        assert panel.virtual_result.isVisible() and panel.virtual.isHidden()
+        assert panel.virtual_result.isAncestorOf(panel._result_details["missing"][1])
+        preview_states: list[bool] = []
+        panel.virtualToggled.connect(preview_states.append)
+        panel.set_virtual_available(True)
+        assert panel.virtual.isVisible() and panel.virtual.text() == "Показать в 3D"
+        panel.virtual.click()
+        assert panel.virtual.text() == "Скрыть 3D"
+        panel.virtual.click()
+        assert preview_states == [True, False]
         assert "Проверить калибровку" in panel.notifications.text.text()
         panel.notifications.toggle.click()
         panel._refresh_notifications()
@@ -182,10 +197,25 @@ def test_light_keeps_results_above_game_and_shows_warnings_in_notifications(tmp_
         panel.set_calculation_status("Проверка модели не пройдена.", warn=True)
         assert panel.notifications.toggle.isChecked()
 
+        panel.show_page("print")
+        assert panel.review_calc_btn.isHidden()
+        assert panel.ptile_time.isVisible() and panel.ptile_time.value.text() == "27 с"
+        panel.show_page("light")
+        assert panel.review_calc_btn.isVisible()
+        panel.review_calc_btn.click()
+        assert panel.calc_block.isVisible()
+        assert panel.review_calc_btn.isHidden() and panel.virtual_result.isHidden()
+
         panel.projector_irradiance.setValue(0)
+        panel.set_virtual_available(False)
         panel.set_running(True)
-        panel.set_results({"warnings": [MISSING_EXPOSURE_WARNING, "Проверить калибровку"]}, str(tmp_path))
+        panel.set_results({
+            "calibration": {"reference_pillar": 1}, "exposure_tolerance_pct": 0.0,
+            "warnings": [MISSING_EXPOSURE_WARNING, "Проверить калибровку"],
+        }, str(tmp_path))
         panel.set_running(False)
+        assert panel.virtual_result.isHidden()
+        assert panel.ptile_tol.value.text() == "нет"
         assert panel.notifications.title.text() == "Уведомления · 2"
         assert panel.notifications.text.text().split("\n\n") == [
             MISSING_EXPOSURE_WARNING,

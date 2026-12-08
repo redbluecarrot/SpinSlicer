@@ -21,7 +21,7 @@ import math
 from typing import Callable, Optional, Sequence
 
 import numpy as np
-from PyQt6.QtCore import QSettings, QSignalBlocker, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QSettings, QSignalBlocker, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QAction, QColor, QIcon, QPixmap, QResizeEvent
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
@@ -427,7 +427,6 @@ class ProcessSettingsPanel(QWidget):
         self._frames_loaded = False
         self._stale = False
         self._calculation_status = ("", False)
-        self._result_sampling: tuple[int, int] | None = None
         self._print_revs: float | None = None
 
         # Accepted by the engine, no longer shown (see _Fixed).
@@ -477,12 +476,18 @@ class ProcessSettingsPanel(QWidget):
         self.action_btn.setObjectName("primaryAction")
         self.action_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.action_btn.clicked.connect(self._on_action)
+        self.review_calc_btn = QPushButton(tr("Изменить параметры"))
+        self.review_calc_btn.setObjectName("smallLink")
+        self.review_calc_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.review_calc_btn.clicked.connect(self.review_parameters)
+        self.review_calc_btn.hide()
         self.action_sub = QLabel()
         self.action_sub.setObjectName("actionSub")
         self.action_sub.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.action_sub.setWordWrap(True)
         self.action_sub.setProperty("_spinslicer_skip_text_translation", True)
         foot_l.addWidget(self.action_btn)
+        foot_l.addWidget(self.review_calc_btn, 0, Qt.AlignmentFlag.AlignHCenter)
         foot_l.addWidget(self.action_sub)
         root.addWidget(foot)
 
@@ -891,36 +896,26 @@ class ProcessSettingsPanel(QWidget):
     def _build_light(self) -> None:
         self.grid_res = Segmented([("Быстро", 128), ("Норма", 256), ("Точно", 384)], 1)
         self.frames = Segmented([("180", 180), ("360", 360), ("720", 720)], 1)
-        self.virtual = QPushButton(tr("показать"))
+        self.virtual = QPushButton(tr("Показать в 3D"))
         self.virtual.setCheckable(True)
         self.virtual.setCursor(Qt.CursorShape.PointingHandCursor)
         self._virtual_ready = False
         self._review = False          # "пересчитать": back to the parameters while a result exists
         self.r_grid = self._row("Качество", self.grid_res, stacked=True, hint="для первой печати хватит «Норма»")
         self.r_frames = self._row("Кадров на оборот", self.frames, stacked=True)
-        self.r_virtual = self._row("Виртуальная печать", self.virtual, "показать в 3D, что затвердеет")
-        self.r_virtual.setVisible(False)          # only after a computation
         self.tile_match = _Tile("совпадение")
         self.tile_tol = _Tile("запас экспозиции")
-        self.calc_settings = QLabel()
-        self.calc_settings.setObjectName("rowEffect")
-        self.calc_settings.setWordWrap(True)
-        self.calc_settings.setProperty("_spinslicer_skip_text_translation", True)
-        details = QWidget()
-        details_layout = QGridLayout(details)
-        details_layout.setContentsMargins(0, 4, 0, 4)
-        details_layout.setHorizontalSpacing(12)
-        details_layout.setVerticalSpacing(8)
-        details_layout.setColumnStretch(0, 1)
+        virtual_details = QWidget()
+        grid = QGridLayout(virtual_details)
+        grid.setContentsMargins(0, 4, 0, 4)
+        grid.setHorizontalSpacing(12)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(0, 1)
         self._result_details: dict[str, tuple[QLabel, QLabel]] = {}
         for row, (key, title) in enumerate((
             ("missing", "Незатвердевший объём"),
             ("extra", "Лишний затвердевший объём"),
-            ("volume_error", "Ошибка объёма по модели"),
             ("offset", "Сдвиг поверхности при −5% / +5%"),
-            ("time", "Время засветки"),
-            ("range", "Диапазон времени"),
-            ("turns", "Обороты колбы"),
         )):
             label = QLabel(tr(title))
             label.setWordWrap(True)
@@ -929,28 +924,34 @@ class ProcessSettingsPanel(QWidget):
             value.setWordWrap(True)
             value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             value.setProperty("_spinslicer_skip_text_translation", True)
-            details_layout.addWidget(label, row, 0)
-            details_layout.addWidget(value, row, 1)
+            grid.addWidget(label, row, 0)
+            grid.addWidget(value, row, 1)
             self._result_details[key] = label, value
-        again = QPushButton(tr("Изменить параметры"))
-        again.setObjectName("smallLink")
-        again.setCursor(Qt.CursorShape.PointingHandCursor)
-        again.clicked.connect(self.review_parameters)
-        results = QWidget()
-        rl = QVBoxLayout(results)
-        rl.setContentsMargins(0, 0, 0, 0)
-        rl.setSpacing(8)
-        rl.addWidget(self.calc_settings)
-        rl.addWidget(_tiles([self.tile_match, self.tile_tol]))
-        rl.addWidget(details)
-        rl.addWidget(self.r_virtual)
-        rl.addWidget(again, 0, Qt.AlignmentFlag.AlignLeft)
-        self.results_box = results
+
+        self.virtual_result = QFrame()
+        self.virtual_result.setObjectName("settingsBlock")
+        self.virtual_result.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
+        virtual_layout = QVBoxLayout(self.virtual_result)
+        virtual_layout.setContentsMargins(0, 12, 0, 0)
+        virtual_layout.setSpacing(8)
+        virtual_title = QLabel(tr("Виртуальная печать"))
+        virtual_title.setObjectName("virtualResultTitle")
+        virtual_title.setWordWrap(True)
+        virtual_header = QHBoxLayout()
+        virtual_header.setSpacing(12)
+        virtual_header.addWidget(virtual_title, 1)
+        virtual_header.addWidget(self.virtual)
+        virtual_layout.addLayout(virtual_header)
+        self.virtual_tiles = _tiles([self.tile_match, self.tile_tol])
+        virtual_layout.addWidget(self.virtual_tiles)
+        virtual_layout.addWidget(virtual_details)
 
         self.calc_progress_label = QLabel()
         self.calc_progress_label.setObjectName("progStage")
+        self.calc_progress_label.setWordWrap(True)
         self.calc_progress_value = QLabel("0%")
         self.calc_progress_value.setObjectName("calculationPercent")
+        self.calc_progress_value.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         self.progress_bar = FrameProgress()
         self.calc_stop = QPushButton()
         self.calc_stop.setObjectName("calculationStop")
@@ -960,7 +961,7 @@ class ProcessSettingsPanel(QWidget):
         self.calc_stop.clicked.connect(self._stop_calculation)
 
         status = QHBoxLayout()
-        status.setSpacing(8)
+        status.setSpacing(6)
         status.addWidget(self.calc_progress_label, 1)
         status.addWidget(self.calc_progress_value)
         meter = QVBoxLayout()
@@ -982,8 +983,7 @@ class ProcessSettingsPanel(QWidget):
         self.game.setMaximumWidth(380)
         self.game_box = self._arcade(self.game)
         self.calc_block = self._section("Параметры расчёта", [self.r_grid, self.r_frames])
-        self.result_block = self._section("Результат", [results])
-        self._add_page("light", [self.calc_block, self.calc_progress, self.result_block, self.game_box])
+        self._add_page("light", [self.calc_block, self.calc_progress, self.virtual_result, self.game_box])
         self._show_light_stage()
 
     def review_parameters(self) -> None:
@@ -1177,7 +1177,7 @@ class ProcessSettingsPanel(QWidget):
         """A game with its picker."""
         box = QWidget()
         lay = QVBoxLayout(box)
-        lay.setContentsMargins(0, 4, 0, 8)
+        lay.setContentsMargins(0, 12, 0, 8)
         lay.setSpacing(6)
         picker = Segmented([(g.title, i) for i, g in enumerate(game.games)])
 
@@ -1321,19 +1321,15 @@ class ProcessSettingsPanel(QWidget):
         self.lineStyleChanged.emit(style)
 
     def _sync_virtual_button(self) -> None:
-        self.virtual.setText(tr("скрыть") if self.virtual.isChecked() else tr("показать"))
+        self.virtual.setText(tr("Скрыть 3D" if self.virtual.isChecked() else "Показать в 3D"))
 
     def _on_virtual_toggled(self, on: bool) -> None:
-        self._sync_virtual_button()
-        if not on and not self._virtual_ready:
-            self.virtualToggled.emit(False)
-            return
         if on and not self._virtual_ready:
-            # Always clickable: say why it cannot show anything yet instead of looking dead.
-            QTimer.singleShot(180, lambda: self.virtual.setChecked(False))
-            self.r_virtual.set_effect("появится после расчёта света" if not self._stale
-                                      else "результат устарел — пересчитай свет", warn=True)
+            with QSignalBlocker(self.virtual):
+                self.virtual.setChecked(False)
+            self._sync_virtual_button()
             return
+        self._sync_virtual_button()
         self.virtualToggled.emit(on)
 
     # Settings that only change how finished frames are shown, never the frames.
@@ -1829,6 +1825,7 @@ class ProcessSettingsPanel(QWidget):
         else:
             self.action_btn.setText(tr("К расчёту света"))
         self.action_sub.setVisible(bool(self.action_sub.text()))
+        self.review_calc_btn.setVisible(page == "light" and self._done and not self._running and not self._review)
         self._foot.setVisible(
             (page == "setup")
             or (page == "model" and self._has_model)
@@ -1846,7 +1843,7 @@ class ProcessSettingsPanel(QWidget):
         fps = self.frame_rate_hz_value()
         frames = self.frames.value_int()
         self.ptile_fps.set(f"{f(fps)} {tr('Гц')}", f"{frames} {tr('на оборот')}")
-        self._refresh_calculation_result(plan or {})
+        self._refresh_virtual_print_result(plan or {})
         if not plan:
             self._print_revs = None
             for tile in (self.ptile_time, self.ptile_revs, self.ptile_tol):
@@ -1873,42 +1870,26 @@ class ProcessSettingsPanel(QWidget):
             self.ptile_time.set("—", "нужны данные смолы")
             self.ptile_revs.set("—")
 
-    def _refresh_calculation_result(self, plan: dict) -> None:
-        if self._result_sampling is not None:
-            grid, frames = self._result_sampling
-            quality = tr({128: "Быстро", 256: "Норма", 384: "Точно"}.get(grid, ""))
-            self.calc_settings.setText(
-                f"{tr('Качество')} {quality} · {tr('сетка')} {grid} · "
-                f"{tr('кадров')} {frames} · {tr('шаг')} {num(360.0 / frames)}°")
-
+    def _refresh_virtual_print_result(self, plan: dict) -> None:
         virtual = plan.get("virtual_print") or {}
+        self.virtual_tiles.setVisible(bool(virtual))
         iou = virtual.get("iou")
         self.tile_match.set(f"{num(100 * iou)} %" if iou is not None else "—")
         tolerance = plan.get("exposure_tolerance_pct")
         tolerance_text = "—" if tolerance is None else f"± {num(tolerance)} %" if tolerance > 0 else tr("нет")
-        self.tile_tol.set(tolerance_text, warn=tolerance is not None and 0 < tolerance < 3)
+        low_tolerance = tolerance is not None and 0 < tolerance < 3
+        self.tile_tol.set(tolerance_text, warn=low_tolerance)
 
         values = {}
         best = virtual.get("best") or {}
         for key, source in (("missing", "missing_pct"), ("extra", "extra_pct")):
             if source in best:
                 values[key] = f"{num(best[source], 2)} %"
-        if not best and "misprinted_volume_pct" in plan and not plan.get("calibration"):
-            values["volume_error"] = f"{num(plan['misprinted_volume_pct'], 2)} %"
         minus = (virtual.get("minus5") or {}).get("offset_mm")
         plus = (virtual.get("plus5") or {}).get("offset_mm")
         if minus is not None and plus is not None:
             offsets = [f"{'+' if offset > 0 else ''}{num(offset, 2)}" for offset in (minus, plus)]
             values["offset"] = tr("{lower} / {upper} мм").format(lower=offsets[0], upper=offsets[1])
-        if "print_time_s" in plan:
-            values["time"] = tr("{value} с").format(value=num(plan["print_time_s"]))
-        elif plan:
-            values["time"] = tr("Не рассчитано")
-        if "print_time_min_s" in plan and "print_time_max_s" in plan:
-            values["range"] = tr("{lower}–{upper} с").format(
-                lower=num(plan["print_time_min_s"]), upper=num(plan["print_time_max_s"]))
-        if "revolutions" in plan:
-            values["turns"] = num(plan["revolutions"])
         for key, (label, value) in self._result_details.items():
             text = values.get(key, "")
             label.setVisible(bool(text))
@@ -1999,7 +1980,6 @@ class ProcessSettingsPanel(QWidget):
         value = round(max(0.0, min(1.0, progress)) * 1000) if running else 0
         self.progress_bar.setValue(value)
         self.calc_progress_value.setText(f"{value // 10}%")
-        self.r_virtual.setVisible(not running and self._virtual_ready)
         self.r_comp.setVisible(not running and self.projector_blur.value() > 0)
         self._show_light_stage()
         self._refresh_action()
@@ -2009,7 +1989,9 @@ class ProcessSettingsPanel(QWidget):
         result = self._done and not running and not self._review
         self.calc_block.setVisible(not running and not result)
         self.calc_progress.setVisible(running)
-        self.result_block.setVisible(result)
+        virtual_data = bool((self._plan or {}).get("virtual_print"))
+        self.virtual_result.setVisible(result and (self._virtual_ready or virtual_data))
+        self.virtual.setVisible(result and self._virtual_ready)
         self.game_box.setVisible(self._has_model or running or result)
 
     def _stop_calculation(self) -> None:
@@ -2037,17 +2019,14 @@ class ProcessSettingsPanel(QWidget):
         self._review = False
         self._stale = False
         self._calculation_status = ("", False)
-        self._result_sampling = self.grid_res.value_int(), self.frames.value_int()
         self._refresh_plan()
         self._show_light_stage()
         self._refresh_action()
 
     def set_virtual_available(self, available: bool) -> None:
         self._virtual_ready = available
-        self.r_virtual.setVisible(available and not self._running)
         if available:
             self._stale = False
-            self.r_virtual.set_effect("показать в 3D, что затвердеет")
         else:
             if self._done and not self._running:
                 # The part moved after the run: the frames no longer match it.
@@ -2061,8 +2040,6 @@ class ProcessSettingsPanel(QWidget):
                     self.virtual.setChecked(False)
                 self._sync_virtual_button()
                 self.virtualToggled.emit(False)
-            self.r_virtual.set_effect("результат устарел — пересчитай свет" if self._stale
-                                      else "появится после расчёта света")
         self._show_light_stage()
 
     def set_photon_frames(self, frames: list) -> None:

@@ -724,6 +724,7 @@ _EN.update({
     "Остановить расчёт": "Stop calculation", "Повторить расчёт": "Retry calculation",
     "Уведомления · {count}": "Notifications · {count}",
     "Изменить параметры": "Change settings",
+    "Показать в 3D": "Show in 3D", "Скрыть 3D": "Hide 3D",
     "Свернуть": "Collapse", "Расчёт завершён.": "Calculation complete.",
     "Незатвердевший объём": "Uncured volume", "Лишний затвердевший объём": "Extra cured volume",
     "Ошибка объёма по модели": "Estimated volume error",

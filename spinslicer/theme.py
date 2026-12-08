@@ -183,6 +183,7 @@ QLabel#tileValue[warn="true"] {{ color: {p.warn}; }}
 QLabel#tileNote {{ font-size: 11px; color: {p.muted}; }}
 QLabel#printerState {{ font-weight: 600; color: {p.text}; }}
 QLabel#resultValue {{ font-family: "{FONT_MONO}"; color: {p.text}; }}
+QLabel#virtualResultTitle {{ color: {p.text}; font-size: 15px; font-weight: 700; }}
 QFrame#notifications {{
     background: {p.card}; border: 1px solid {p.card_border}; border-left: 3px solid {p.accent};
     border-radius: {RADIUS}px;
@@ -194,7 +195,7 @@ QScrollArea#notificationBody, QScrollArea#notificationBody QWidget {{ background
 QPushButton#smallLink {{
     background: transparent; border: none; padding: 0; color: {p.muted}; font-size: 11px; text-align: left;
 }}
-QPushButton#smallLink:hover {{ color: {p.accent}; }}
+QPushButton#smallLink:hover, QPushButton#smallLink:focus {{ color: {p.accent}; }}
 QPushButton#smallLink:disabled {{ color: {p.dim}; }}
 QPushButton#secondaryAction {{
     background-color: transparent; color: {p.text}; border: 1.5px solid {p.border}; border-radius: {RADIUS_LG}px;
@@ -235,7 +236,10 @@ QWidget#printDock {{ border-top: 1px solid {p.border_soft}; }}
 QSplitter::handle:vertical {{ height: 6px; background: {p.border_soft}; }}
 QLabel#sectionHead {{ font-size: 13px; font-weight: 700; color: {p.muted}; padding-top: 12px; padding-bottom: 4px; }}
 QLabel#progStage {{ font-size: 15px; font-weight: 700; color: {p.text}; }}
-QLabel#calculationPercent {{ font-family: "{FONT_MONO}"; font-size: 15px; font-weight: 700; color: {p.accent}; }}
+QLabel#calculationPercent {{
+    font-family: "{FONT_MONO}"; font-size: 16px; font-weight: 700; color: {p.accent};
+    min-width: 52px; max-width: 52px; padding: 1px 3px;
+}}
 QLabel#printChecks {{ font-size: 12px; }}
 QPushButton#dangerAction {{ min-height: 32px; padding: 0 16px; border-radius: {RADIUS}px; font-weight: 700;
     background-color: transparent; color: {p.warn}; border: 1px solid {p.warn}; }}
