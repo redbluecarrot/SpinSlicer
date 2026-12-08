@@ -127,6 +127,7 @@ def test_light_keeps_results_above_game_and_shows_warnings_in_notifications(tmp_
     from PyQt6.QtWidgets import QApplication
 
     from spinslicer.i18n import language, set_language
+    from spinslicer.print_plan import MISSING_EXPOSURE_WARNING
     from spinslicer.theme import apply_theme
     from spinslicer.ui_panels import ProcessSettingsPanel
 
@@ -145,6 +146,21 @@ def test_light_keeps_results_above_game_and_shows_warnings_in_notifications(tmp_
         assert panel.game_box.isVisible() and panel.calc_progress.isVisible()
         progress_end = panel.calc_progress.geometry().bottom()
         assert 0 < panel.game_box.y() - progress_end <= 24
+
+        actions: list[str] = []
+        panel.actionRequested.connect(actions.append)
+        panel.calc_stop.click()
+        panel.calc_stop.click()
+        assert actions == ["cancel_generation"]
+        panel.set_calculation_cancelled()
+        panel.set_running(False)
+        assert panel.action_btn.text() == "Повторить расчёт"
+        panel.action_btn.click()
+        assert actions[-1] == "generate"
+        panel.set_running(True)
+        assert panel.calc_stop.isEnabled()
+        assert panel.progress_bar.value() == 0 and panel.calc_progress_value.text() == "0%"
+
         panel.set_results({
             "print_time_s": 27.1, "print_time_min_s": 25.2, "print_time_max_s": 29.0, "revolutions": 3.2,
             "virtual_print": {
@@ -165,6 +181,16 @@ def test_light_keeps_results_above_game_and_shows_warnings_in_notifications(tmp_
         assert not panel.notifications.toggle.isChecked()
         panel.set_calculation_status("Проверка модели не пройдена.", warn=True)
         assert panel.notifications.toggle.isChecked()
+
+        panel.projector_irradiance.setValue(0)
+        panel.set_running(True)
+        panel.set_results({"warnings": [MISSING_EXPOSURE_WARNING, "Проверить калибровку"]}, str(tmp_path))
+        panel.set_running(False)
+        assert panel.notifications.title.text() == "Уведомления · 2"
+        assert panel.notifications.text.text().split("\n\n") == [
+            MISSING_EXPOSURE_WARNING,
+            "Проверить калибровку",
+        ]
     finally:
         panel.close()
         set_language(previous_language)

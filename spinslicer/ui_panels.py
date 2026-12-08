@@ -21,8 +21,8 @@ import math
 from typing import Callable, Optional, Sequence
 
 import numpy as np
-from PyQt6.QtCore import QSettings, QSignalBlocker, Qt, QTimer, pyqtSignal
-from PyQt6.QtGui import QAction, QResizeEvent
+from PyQt6.QtCore import QSettings, QSignalBlocker, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtGui import QAction, QColor, QIcon, QPixmap, QResizeEvent
 from PyQt6.QtWidgets import (
     QAbstractSpinBox,
     QButtonGroup,
@@ -60,6 +60,7 @@ from spinslicer.constants import (
 from spinslicer.i18n import language, num, tr
 from spinslicer.model_node import ModelNode
 from spinslicer.pixel_game import PixelGame
+from spinslicer.print_plan import MISSING_EXPOSURE_WARNING
 from spinslicer.projector_canvas import (
     RESOLUTIONS,
     RESOLUTIONS_V2,
@@ -69,7 +70,7 @@ from spinslicer.projector_canvas import (
 )
 from spinslicer.sketch_scene import SceneParams
 from spinslicer.theme import AXIS_X, AXIS_Y, AXIS_Z
-from spinslicer.ui_kit import Segmented, SettingRow, Stepper, Switch, section_head
+from spinslicer.ui_kit import FrameProgress, Segmented, SettingRow, Stepper, Switch, section_head
 
 
 def _scroll_wrap(inner: QWidget) -> QScrollArea:
@@ -419,6 +420,7 @@ class ProcessSettingsPanel(QWidget):
         self._model_height_mm: Optional[float] = None
         self._fits = True
         self._running = False
+        self._calculation_cancelled = False
         self._done = False
         self._plan: dict | None = None
         self._output_dir = ""
@@ -947,18 +949,33 @@ class ProcessSettingsPanel(QWidget):
 
         self.calc_progress_label = QLabel()
         self.calc_progress_label.setObjectName("progStage")
-        self.calc_progress_label.setProperty("_spinslicer_skip_text_translation", True)
-        self.progress_bar = QProgressBar()
-        self.progress_bar.setRange(0, 1000)
-        self.progress_bar.setTextVisible(False)
+        self.calc_progress_value = QLabel("0%")
+        self.calc_progress_value.setObjectName("calculationPercent")
+        self.progress_bar = FrameProgress()
+        self.calc_stop = QPushButton()
+        self.calc_stop.setObjectName("calculationStop")
+        self.calc_stop.setMinimumWidth(120)
+        self.calc_stop.setIconSize(QSize(8, 8))
+        self.calc_stop.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.calc_stop.clicked.connect(self._stop_calculation)
+
+        status = QHBoxLayout()
+        status.setSpacing(8)
+        status.addWidget(self.calc_progress_label, 1)
+        status.addWidget(self.calc_progress_value)
+        meter = QVBoxLayout()
+        meter.setSpacing(6)
+        meter.addLayout(status)
+        meter.addWidget(self.progress_bar)
         progress = QWidget()
-        progress_layout = QVBoxLayout(progress)
+        progress_layout = QHBoxLayout(progress)
         progress_layout.setContentsMargins(0, 0, 0, 0)
-        progress_layout.setSpacing(12)
-        progress_layout.addWidget(self.calc_progress_label)
-        progress_layout.addWidget(self.progress_bar)
-        progress_layout.addWidget(self._secondary("Остановить", "generate"), 0, Qt.AlignmentFlag.AlignLeft)
+        progress_layout.setSpacing(16)
+        progress_layout.addLayout(meter, 1)
+        progress_layout.addWidget(self.calc_stop, 0, Qt.AlignmentFlag.AlignVCenter)
         self.calc_progress = progress
+        self._refresh_calculation_controls()
+        self._update_stop_icon()
 
         self.game = PixelGame()
         self.game.setMinimumWidth(280)
@@ -1537,6 +1554,10 @@ class ProcessSettingsPanel(QWidget):
         self._calculation_status = text, warn
         self._refresh_notifications()
 
+    def set_calculation_cancelled(self) -> None:
+        self._calculation_cancelled = True
+        self.set_calculation_status("Отменено пользователем.")
+
     def _refresh_notifications(self) -> None:
         page = self._page
         plan = self._plan or {}
@@ -1555,8 +1576,9 @@ class ProcessSettingsPanel(QWidget):
                 messages.append(("Деталь или настройки изменились: прошлый результат устарел.", True))
             elif self._done:
                 messages.extend((warning, True) for warning in plan.get("warnings", []))
-        if (page == "setup" or (page == "light" and self._has_model and not self._running)
-                or (page == "print" and self._frames_ready())):
+        show_calibration = (page == "setup" or (page == "light" and self._has_model and not self._running)
+                            or (page == "print" and self._frames_ready()))
+        if show_calibration and (MISSING_EXPOSURE_WARNING, True) not in messages:
             messages.append((self._calibration_warning(), True))
         self.notifications.set_messages(list(dict.fromkeys((text, warn) for text, warn in messages if text)))
 
@@ -1791,7 +1813,7 @@ class ProcessSettingsPanel(QWidget):
             if self._done and not self._review:
                 self.action_btn.setText(tr("Дальше — печать →"))
             else:
-                self.action_btn.setText(tr("Рассчитать свет"))
+                self.action_btn.setText(tr("Повторить расчёт" if self._calculation_cancelled else "Рассчитать свет"))
                 self.action_btn.setEnabled(self._has_model)
                 if not self._has_model:
                     self.action_sub.setText(tr("сначала загрузи модель"))
@@ -1913,8 +1935,7 @@ class ProcessSettingsPanel(QWidget):
         """Rebuild every text the panel composes itself, after the language changed."""
         if self._model_info_args is not None:
             self.set_model_info(*self._model_info_args)
-        if self._running:
-            self._refresh_progress_label()
+        self._refresh_calculation_controls()
         self.show_page(self._page)
         if self._fit_text:
             self.set_fit(self._fits, self._fit_text)
@@ -1968,12 +1989,16 @@ class ProcessSettingsPanel(QWidget):
     def set_running(self, running: bool, progress: float = 0.0) -> None:
         if running and not self._running:
             self._calculation_status = ("", False)
+            self._calculation_cancelled = False
+            self.calc_stop.setEnabled(True)
+            self._refresh_calculation_controls()
         self._running = running
         if running:
             self._done = False
             self._review = False
-            self.progress_bar.setValue(round(max(0.0, min(1.0, progress)) * 1000))
-            self._refresh_progress_label()
+        value = round(max(0.0, min(1.0, progress)) * 1000) if running else 0
+        self.progress_bar.setValue(value)
+        self.calc_progress_value.setText(f"{value // 10}%")
         self.r_virtual.setVisible(not running and self._virtual_ready)
         self.r_comp.setVisible(not running and self.projector_blur.value() > 0)
         self._show_light_stage()
@@ -1987,9 +2012,23 @@ class ProcessSettingsPanel(QWidget):
         self.result_block.setVisible(result)
         self.game_box.setVisible(self._has_model or running or result)
 
-    def _refresh_progress_label(self) -> None:
-        self.calc_progress_label.setText(tr("Считаю кадры · {progress}%").format(
-            progress=self.progress_bar.value() // 10))
+    def _stop_calculation(self) -> None:
+        self.calc_stop.setEnabled(False)
+        self._refresh_calculation_controls()
+        self.actionRequested.emit("cancel_generation")
+
+    def _refresh_calculation_controls(self) -> None:
+        self.calc_progress_label.setText(tr("Расчёт кадров"))
+        self.progress_bar.setAccessibleName(self.calc_progress_label.text())
+        stopping = not self.calc_stop.isEnabled()
+        self.calc_stop.setText(tr("Остановка..." if stopping else "Остановить"))
+        self.calc_stop.setAccessibleName(tr("Остановка..." if stopping else "Остановить расчёт"))
+
+    def _update_stop_icon(self) -> None:
+        square = QPixmap(16, 16)
+        square.setDevicePixelRatio(2.0)
+        square.fill(QColor(theme.current().text))
+        self.calc_stop.setIcon(QIcon(square))
 
     def set_results(self, plan: dict | None, output_dir: str) -> None:
         self._plan = plan
@@ -1997,7 +2036,7 @@ class ProcessSettingsPanel(QWidget):
         self._done = True
         self._review = False
         self._stale = False
-        self._calculation_status = ("Расчёт завершён.", False)
+        self._calculation_status = ("", False)
         self._result_sampling = self.grid_res.value_int(), self.frames.value_int()
         self._refresh_plan()
         self._show_light_stage()
@@ -2063,6 +2102,8 @@ class ProcessSettingsPanel(QWidget):
 
     def refresh_theme(self) -> None:
         self._refresh()
+        self._update_stop_icon()
+        self.progress_bar.update()
         self.game.update()
 
 

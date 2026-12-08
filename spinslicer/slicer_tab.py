@@ -474,9 +474,7 @@ class SlicerTab(QWidget):
 
     def _on_generate_clicked(self) -> None:
         if self._gen_worker is not None and self._gen_worker.isRunning():
-            self._gen_worker.request_cancel()
-            self.generate_btn.setEnabled(False)
-            self.generate_btn.setText(tr("Остановка..."))
+            self.cancel_generation()
             return
         self._reset_virtual_print()
 
@@ -518,6 +516,12 @@ class SlicerTab(QWidget):
             "units": "mm",
         }
         self._start_generation(mesh_to_process, params, manifest_context)
+
+    def cancel_generation(self) -> None:
+        if self._gen_worker is not None and self._gen_worker.isRunning():
+            self._gen_worker.request_cancel()
+            self.generate_btn.setEnabled(False)
+            self.generate_btn.setText(tr("Остановка..."))
 
     def _start_generation(self, mesh: trimesh.Trimesh, params: SliceParams,
                           manifest_context: dict, calibration: object = None) -> None:
@@ -666,7 +670,7 @@ class SlicerTab(QWidget):
         self.progress.emit(0.0, "Отменено пользователем.")
         self.logMessage.emit("Генерация отменена пользователем.")
         if self.receivers(self.resultsReady):
-            self._process_panel.set_calculation_status("Отменено пользователем.")
+            self._process_panel.set_calculation_cancelled()
 
     def _on_generation_thread_finished(self) -> None:
         self.runningChanged.emit(False)

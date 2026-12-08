@@ -203,6 +203,14 @@ QPushButton#secondaryAction {{
 QPushButton#secondaryAction:hover {{ border-color: {p.accent}; color: {p.accent}; }}
 QPushButton#secondaryAction:focus {{ border-color: {p.accent}; }}
 QPushButton#secondaryAction:disabled {{ color: {p.dim}; border-color: {p.border_soft}; }}
+QPushButton#calculationStop {{
+    background-color: {p.accent_soft}; color: {p.text}; border: 1px solid {p.raised_border};
+    border-radius: {RADIUS_SM}px; min-height: 42px; padding: 0 12px; font-weight: 700;
+}}
+QPushButton#calculationStop:hover {{ background-color: {p.raised}; border-color: {p.accent}; }}
+QPushButton#calculationStop:focus {{ border-color: {p.accent}; }}
+QPushButton#calculationStop:pressed {{ background-color: {p.surface_alt}; }}
+QPushButton#calculationStop:disabled {{ background-color: {p.surface_alt}; color: {p.muted}; }}
 QPushButton#compactAction {{
     background: transparent; color: {p.muted}; border: 1px solid {p.border};
     min-height: 28px; padding: 0 10px; border-radius: {RADIUS_SM}px;
@@ -227,6 +235,7 @@ QWidget#printDock {{ border-top: 1px solid {p.border_soft}; }}
 QSplitter::handle:vertical {{ height: 6px; background: {p.border_soft}; }}
 QLabel#sectionHead {{ font-size: 13px; font-weight: 700; color: {p.muted}; padding-top: 12px; padding-bottom: 4px; }}
 QLabel#progStage {{ font-size: 15px; font-weight: 700; color: {p.text}; }}
+QLabel#calculationPercent {{ font-family: "{FONT_MONO}"; font-size: 15px; font-weight: 700; color: {p.accent}; }}
 QLabel#printChecks {{ font-size: 12px; }}
 QPushButton#dangerAction {{ min-height: 32px; padding: 0 16px; border-radius: {RADIUS}px; font-weight: 700;
     background-color: transparent; color: {p.warn}; border: 1px solid {p.warn}; }}
@@ -342,6 +351,7 @@ QProgressBar {{
     max-height: 4px; min-height: 4px; text-align: center; color: transparent;
 }}
 QProgressBar::chunk {{ background-color: {p.accent}; border-radius: 2px; }}
+QProgressBar#frameProgress {{ min-height: 10px; max-height: 10px; }}
 QStatusBar {{ background-color: {p.bg}; border-top: 1px solid {p.border_soft}; color: {p.muted}; }}
 QStatusBar QLabel {{ font-family: "{FONT_MONO}"; font-size: 11px; }}
 QStatusBar::item {{ border: none; }}

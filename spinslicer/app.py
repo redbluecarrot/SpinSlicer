@@ -448,6 +448,8 @@ class CALSlicerMainWindow(QMainWindow):
             self.slicer_tab._on_load_clicked()
         elif action == "generate":
             self.slicer_tab._on_generate_clicked()
+        elif action == "cancel_generation":
+            self.slicer_tab.cancel_generation()
         elif action == "calibrate":
             self.slicer_tab._on_calibrate_clicked()
         elif action == "center":

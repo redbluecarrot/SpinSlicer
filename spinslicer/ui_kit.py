@@ -23,7 +23,7 @@ import weakref
 from typing import Any, Callable, Optional, Sequence
 
 from PyQt6.QtCore import QEasingCurve, QPointF, QRectF, QSize, Qt, QVariantAnimation, pyqtSignal
-from PyQt6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
+from PyQt6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen
 from PyQt6.QtWidgets import (
     QAbstractButton,
     QAbstractSpinBox,
@@ -32,8 +32,10 @@ from PyQt6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QLabel,
+    QProgressBar,
     QPushButton,
     QSizePolicy,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -122,6 +124,55 @@ def _animation(owner: QWidget, duration: int, on_value: Callable[[float], None],
     anim.setEasingCurve(curve)
     anim.valueChanged.connect(lambda v: on_value(float(v)))
     return anim
+
+
+class FrameProgress(QProgressBar):
+    """A strip of frames with a bright edge that advances on progress updates."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setObjectName("frameProgress")
+        self.setRange(0, 1000)
+        self.setValue(0)
+        self.setTextVisible(False)
+        self._display_value = 0.0
+        self._motion = _animation(self, 180, self._draw_value, QEasingCurve.Type.OutCubic)
+        self.valueChanged.connect(self._advance_to)
+
+    def _advance_to(self, value: int) -> None:
+        self._motion.stop()
+        style = self.style()
+        duration = min(180, style.styleHint(QStyle.StyleHint.SH_Widget_Animation_Duration)) if style else 0
+        if not self.isVisible() or duration <= 0 or value <= self._display_value:
+            self._draw_value(float(value))
+            return
+        self._motion.setDuration(duration)
+        self._motion.setStartValue(self._display_value)
+        self._motion.setEndValue(float(value))
+        self._motion.start()
+
+    def _draw_value(self, value: float) -> None:
+        self._display_value = value
+        self.update()
+
+    def paintEvent(self, _event: Any) -> None:  # noqa: N802
+        p = theme.current()
+        painter = QPainter(self)
+        width, height = self.width(), self.height()
+        edge = width * self._display_value / self.maximum()
+        beam = QLinearGradient(edge - 24, 0, edge, 0)
+        beam.setColorAt(0, QColor(p.accent))
+        beam.setColorAt(1, _mix(p.accent, p.text, 0.55) if p.dark else QColor(p.accent_pressed))
+        background = QColor(p.border)
+        frames = 40
+        for frame in range(frames):
+            left = round(width * frame / frames)
+            right = max(left, round(width * (frame + 1) / frames) - 2)
+            painter.fillRect(QRectF(left, 0, right - left, height), background)
+            lit_width = min(right, edge) - left
+            if lit_width > 0:
+                painter.fillRect(QRectF(left, 0, lit_width, height), beam)
+        painter.end()
 
 
 def marker_path(x0: float, x1: float, y: float, seed: int = 0) -> QPainterPath:

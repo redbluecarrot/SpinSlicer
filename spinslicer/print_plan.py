@@ -22,6 +22,11 @@ from __future__ import annotations
 import math
 from typing import Any, Optional
 
+MISSING_EXPOSURE_WARNING = (
+    "Время печати не рассчитано: задай поглощение смолы (затухание), "
+    "облучённость проектора и дозу гелеобразования смолы."
+)
+
 
 def compute_print_plan(stats: dict[str, float], *, alpha_per_mm: float, irradiance_mw_cm2: float,
                        gel_dose_mj_cm3: float, detector_bin_mm: float, voxel_pitch_mm: float,
@@ -74,10 +79,7 @@ def compute_print_plan(stats: dict[str, float], *, alpha_per_mm: float, irradian
                 "заметными. Уменьши яркость или мощность проектора."
             )
     else:
-        warnings.append(
-            "Время печати не рассчитано: задай поглощение смолы (затухание), "
-            "облучённость проектора и дозу гелеобразования смолы."
-        )
+        warnings.append(MISSING_EXPOSURE_WARNING)
     if window <= 0:
         warnings.append(
             "Нет экспозиции, при которой вся деталь печатается чисто (окно процесса "
