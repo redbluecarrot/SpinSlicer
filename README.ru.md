@@ -75,19 +75,24 @@ Lithography, CAL)**, одного из методов томографическ
 Скачайте готовые сборки со страницы [Releases](https://github.com/redbluecarrot/SpinSlicer/releases):
 
 - **Windows 10 / 11:**
-  - **Установщик:** скачайте и запустите `SpinSlicer-Setup-0.8.3.exe`
+  - **Установщик:** скачайте и запустите `SpinSlicer-Setup-0.8.4.exe`
   - **Портативная версия:** скачайте `SpinSlicer-windows-x64.zip`, распакуйте и запустите `SpinSlicer.exe`
+- **Linux AppImage (универсальный):**
+  ```bash
+  chmod +x SpinSlicer-0.8.4-x86_64.AppImage
+  ./SpinSlicer-0.8.4-x86_64.AppImage
+  ```
 - **Arch Linux / Manjaro:**
   ```bash
-  sudo pacman -U SpinSlicer-0.8.3-1-x86_64.pkg.tar.zst
+  sudo pacman -U SpinSlicer-0.8.4-1-x86_64.pkg.tar.zst
   ```
 - **Ubuntu / Debian / Mint:**
   ```bash
-  sudo apt install ./SpinSlicer-0.8.3-amd64.deb
+  sudo apt install ./SpinSlicer-0.8.4-amd64.deb
   ```
 - **Fedora / RHEL / openSUSE:**
   ```bash
-  sudo dnf install ./SpinSlicer-0.8.3-1.x86_64.rpm
+  sudo dnf install ./SpinSlicer-0.8.4-1.x86_64.rpm
   ```
 - **Портативная сборка для Linux:**
   ```bash

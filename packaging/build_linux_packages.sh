@@ -140,5 +140,33 @@ EOF
 ARCH_PKG="$OUTPUT_DIR/SpinSlicer-${RPM_VERSION}-1-x86_64.pkg.tar.zst"
 tar -C "$ARCH_ROOT" -cf - .PKGINFO usr | zstd -c -T0 > "$ARCH_PKG"
 
+# AppImage (.AppImage)
+APPDIR="$WORK_DIR/SpinSlicer.AppDir"
+mkdir -p "$APPDIR/usr/bin" \
+    "$APPDIR/usr/share/applications" \
+    "$APPDIR/usr/share/icons/hicolor/scalable/apps" \
+    "$APPDIR/usr/share/icons/hicolor/256x256/apps"
+install -m 0755 "$BINARY" "$APPDIR/usr/bin/spinslicer"
+install -m 0644 "$DESKTOP_FILE" "$APPDIR/usr/share/applications/spinslicer.desktop"
+install -m 0644 "$DESKTOP_FILE" "$APPDIR/spinslicer.desktop"
+install -m 0644 assets/spinslicer.svg \
+    "$APPDIR/usr/share/icons/hicolor/scalable/apps/spinslicer.svg"
+install -m 0644 assets/spinslicer.png \
+    "$APPDIR/usr/share/icons/hicolor/256x256/apps/spinslicer.png"
+install -m 0644 assets/spinslicer.png "$APPDIR/spinslicer.png"
+ln -sf spinslicer.png "$APPDIR/.DirIcon"
+cat > "$APPDIR/AppRun" <<'EOF'
+#!/usr/bin/env bash
+set -euo pipefail
+HERE="$(dirname "$(readlink -f "$0")")"
+exec "$HERE/usr/bin/spinslicer" "$@"
+EOF
+chmod 0755 "$APPDIR/AppRun"
+
+APPIMAGETOOL="${APPIMAGETOOL:-appimagetool}"
+APPIMAGE_PKG="$OUTPUT_DIR/SpinSlicer-${RPM_VERSION}-x86_64.AppImage"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "$APPIMAGETOOL" --no-appstream "$APPDIR" "$APPIMAGE_PKG"
+chmod 0755 "$APPIMAGE_PKG"
+
 echo "Created packages in $OUTPUT_DIR"
-ls -lh "$OUTPUT_DIR"/SpinSlicer-*.deb "$OUTPUT_DIR"/SpinSlicer-*.rpm "$OUTPUT_DIR"/SpinSlicer-*.pkg.tar.zst
+ls -lh "$OUTPUT_DIR"/SpinSlicer-*.deb "$OUTPUT_DIR"/SpinSlicer-*.rpm "$OUTPUT_DIR"/SpinSlicer-*.pkg.tar.zst "$OUTPUT_DIR"/SpinSlicer-*.AppImage

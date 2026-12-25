@@ -73,8 +73,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm zstd libegl1 libgl1 \
+          sudo apt-get install -y --no-install-recommends rpm zstd file curl libegl1 libgl1 \
             libxkbcommon-x11-0 libxkbcommon0 libdbus-1-3 libglib2.0-0
+          sudo curl -fsSL -o /usr/local/bin/appimagetool \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          sudo chmod +x /usr/local/bin/appimagetool
 
       - name: Check packaged Windows application
         if: runner.os == 'Windows'
@@ -199,6 +202,7 @@ jobs:
             release-assets/*.deb
             release-assets/*.rpm
             release-assets/*.pkg.tar.zst
+            release-assets/*.AppImage
           if-no-files-found: error
 
   publish:
