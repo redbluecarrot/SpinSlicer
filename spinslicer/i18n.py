@@ -359,6 +359,7 @@ _EN_TEMPLATES: dict[str, str] = {
 }
 _EN.update({
     "Готово.": "Done.", "Компенсация размытия проектора...": "Pre-sharpening for projector blur...",
+    "Проверка сглаживания...": "Checking projection smoothing...",
     "Нарезка сечений...": "Slicing layers...", "План печати...": "Print plan...", "Подготовка модели...": "Preparing the model...",
     "Сохранение кадров...": "Saving frames...", "Физическая оптика: трассировка лучей и оптимизация...":
         "Physical optics: ray tracing and optimisation...",

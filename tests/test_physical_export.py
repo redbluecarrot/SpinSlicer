@@ -10,6 +10,7 @@ from spinslicer.frame_io import load_manifest
 from spinslicer.optics.system_matrix import build_system_matrix
 from spinslicer.slicing_engine import (
     ResinSettings,
+    SliceCancelled,
     SliceParams,
     SlicingEngine,
     _exported_detector_row,
@@ -104,6 +105,96 @@ def test_ring_rasterization_preserves_area_and_bore_without_half_mm_outline(tmp_
     assert area == pytest.approx(np.pi * (6**2 - 2**2), rel=0.05)
     centres = (np.arange(params.grid_res) + 0.5) * pitch - params.diameter_mm / 2
     assert target[np.argmin(abs(centres-2)), np.argmin(abs(centres+1))] == 0
+
+
+@pytest.mark.parametrize("mode", [0, 2])
+def test_solid_cylinder_has_no_vertical_banding_in_exported_frames(tmp_path, mode):
+    radius = 10
+    mesh = trimesh.creation.cylinder(radius=radius, height=20, sections=64)
+    params = SliceParams(
+        diameter_mm=60., grid_res=96, output_res=192, num_frames=72, fill_holes=True,
+        resin=ResinSettings(), output_dir=str(tmp_path), container_mode=mode,
+        n_resin=1.48, alpha=0.02, projector_gamma=2.2,
+    )
+    _, directory = SlicingEngine.run(mesh, params)
+    # Inspect the inner 75% of the projected diameter. Refraction makes the
+    # illuminated strip wider in air. The falloff at its edges is intentional.
+    n_out = params.n_liquid if mode == 2 else params.n_air
+    mid = params.output_res // 2
+    half = int(0.75 * radius * params.n_resin / n_out * params.output_res / params.diameter_mm)
+    for i in range(params.num_frames):
+        with Image.open(Path(directory) / f"frame_{i:04d}.png") as image:
+            core = np.asarray(image, dtype=np.float32)[:, mid - half:mid + half]
+        assert core.min() > 0
+        assert np.abs(np.diff(core, axis=1)).max() <= 5
+
+    manifest = load_manifest(directory)
+    assert manifest is not None
+    plan = manifest.slice_parameters["print_plan"]
+    result, baseline = plan["virtual_print"], plan["detector_smoothing"]
+    assert baseline["strength"] > 0
+    assert result["iou"] > 0.99
+    assert result["iou"] >= baseline["baseline_iou"]
+    for level in ("minus5", "plus5"):
+        assert result[level]["iou"] >= baseline[f"baseline_{level}_iou"]
+
+
+def _tube_params(tmp_path):
+    return SliceParams(
+        diameter_mm=60., grid_res=96, output_res=192, num_frames=72, fill_holes=True,
+        resin=ResinSettings(), output_dir=str(tmp_path), n_resin=1.48, alpha=.02,
+        projector_gamma=2.2, projector_contrast=1000.,
+    )
+
+
+def test_smoothing_reduces_banding_in_ring_pngs_without_losing_accuracy(tmp_path, monkeypatch):
+    mesh = trimesh.creation.annulus(6, 10, 6, sections=96)
+    params = _tube_params(tmp_path)
+
+    def run():
+        _, directory = SlicingEngine.run(mesh, params)
+        plan = load_manifest(directory).slice_parameters["print_plan"]
+        rows = []
+        for path in sorted(Path(directory).glob("frame_*.png")):
+            with Image.open(path) as frame:
+                rows.append(np.array(frame, dtype=np.float32)[frame.height // 2])
+        codes = np.stack(rows)
+        lit = (codes[:, :-1] > 0) & (codes[:, 1:] > 0)
+        return plan, np.linalg.norm(np.diff(codes, axis=1)[lit])
+
+    chosen, roughness = run()
+    # Force both candidates to fail. The saved plan and PNGs must then
+    # describe the original, untouched projections.
+    monkeypatch.setattr("spinslicer.slicing_engine.preserves_print", lambda *_: False)
+    original, baseline = run()
+    correction = chosen["detector_smoothing"]
+    assert original["detector_smoothing"]["strength"] == 0
+    assert correction["strength"] > 0
+    assert roughness < 0.95 * baseline
+    before, after = original["virtual_print"], chosen["virtual_print"]
+    assert correction["baseline_iou"] == before["iou"]
+    for level in ("best", "minus5", "plus5"):
+        assert after[level]["iou"] >= before[level]["iou"]
+
+
+@pytest.mark.parametrize("inner,output_res", [(9, 192), (6, 64)])
+def test_skips_smoothing_for_underresolved_wall_or_downsampling(tmp_path, inner, output_res):
+    mesh = trimesh.creation.annulus(inner, 10, 6, sections=96)
+    params = replace(_tube_params(tmp_path), output_res=output_res)
+    _, directory = SlicingEngine.run(mesh, params)
+    plan = load_manifest(directory).slice_parameters["print_plan"]
+    assert plan["detector_smoothing"]["strength"] == 0
+    assert plan["detector_smoothing"]["baseline_iou"] == plan["virtual_print"]["iou"]
+
+
+def test_cancel_smoothing_before_publishing_frames(tmp_path):
+    mesh = trimesh.creation.annulus(6, 10, 6, sections=96)
+    progress = []
+    with pytest.raises(SliceCancelled):
+        SlicingEngine.run(mesh, _tube_params(tmp_path), lambda f, _: progress.append(f),
+                          lambda: bool(progress) and progress[-1] >= 0.83)
+    assert progress[-1] < .90
+    assert not list(tmp_path.rglob("frame_*.png"))
 
 
 @pytest.mark.parametrize("height", [6.0, 8.8542, 9.8958])

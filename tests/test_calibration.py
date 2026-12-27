@@ -42,6 +42,7 @@ def test_ladder_job_plans_increasing_pillar_doses(tmp_path):
     # measured from the frames, so the read-back uses the doses actually delivered
     assert rel[-1] - rel[0] > 0.12
     assert "print_time_s" in plan and "virtual_print" not in plan
+    assert "detector_smoothing" not in plan
     assert "Калибровочная печать" in format_print_plan(plan)
 
 

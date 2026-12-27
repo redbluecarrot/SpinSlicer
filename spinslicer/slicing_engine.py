@@ -40,6 +40,13 @@ from spinslicer.frame_io import (
     save_meta,
     sha256_file,
 )
+from spinslicer.optics.detector_smoothing import (
+    DetectorSmoothing,
+    cylinder_flux,
+    favorable_pairs,
+    preserves_print,
+    solid_cylinder,
+)
 from spinslicer.optics.geometry import detector_span_mm
 from spinslicer.profiles import (
     MachineProfile,
@@ -206,47 +213,95 @@ def _coverage(values: np.ndarray) -> np.ndarray:
 
 def _build_print_plan(engine: Any, slices: np.ndarray, sinograms: np.ndarray, global_max: float,
                       resin: "ResinSettings", params: "SliceParams",
-                      z_levels: Optional[np.ndarray] = None, out_dir: Optional[str] = None,
-                      cancelled: Optional[Callable[[], bool]] = None,
-                      calibration: Optional[Any] = None) -> dict[str, Any]:
-    """Whole-volume dose of the frames as displayed -> exposure plan.
-
-    With z_levels and out_dir it also runs the virtual print (virtual_print.py). For an
-    exposure ladder (calibration.py) the plan instead times the reference pillar to the
-    gel dose and records every pillar's relative dose.
-    """
+                      z_levels: np.ndarray, out_dir: str, cancelled: CancelCheck,
+                      report: ProgressCallback, *, upsample: bool, calibration: Optional[Any] = None,
+                      ) -> tuple[dict[str, Any], DetectorSmoothing | None]:
+    """Choose projections and exposure together, before writing any frames."""
+    from spinslicer import virtual_print
     from spinslicer.optics.fastcal import dose_statistics
+    from spinslicer.optics.presharpen import blurred_rows_getter, row_sigma
     from spinslicer.print_plan import compute_print_plan
 
     gamma = float(params.projector_gamma)
     contrast = float(params.projector_contrast)
+    nz = sinograms.shape[0]
+    layer_pitch = float(np.median(np.diff(z_levels))) if nz > 1 else engine.pitch
+    sigma = row_sigma(float(params.projector_blur_mm), layer_pitch)
 
-    def light_of(layers: list[int]) -> np.ndarray:
+    def check() -> None:
+        if cancelled():
+            raise SliceCancelled()
+
+    def gray(layers: list[int], smoothing: DetectorSmoothing | None) -> np.ndarray:
+        check()
         light = _projection_gray(np.asarray(sinograms[layers], np.float32), global_max, resin)
-        light = (_encode_gray(light, gamma).astype(np.float32) / 255.0) ** np.float32(gamma)
-        if contrast > 0:
-            light = light + (1.0 - light) / np.float32(contrast)
-        return light
+        if smoothing is not None:
+            smoothing.apply(light, layers=layers)
+        return _encode_gray(light, gamma)
 
-    # What the projector shows: its row blur mixes neighbouring rows (layers).
-    from spinslicer.optics.presharpen import blurred_rows_getter, row_sigma
-    layer_pitch = float(np.median(np.diff(z_levels))) if z_levels is not None and len(z_levels) > 1 else engine.pitch
-    displayed = blurred_rows_getter(light_of, sinograms.shape[0],
-                                    row_sigma(float(params.projector_blur_mm), layer_pitch))
+    def displayed_for(smoothing: DetectorSmoothing | None):
+        def light_of(layers: list[int]) -> np.ndarray:
+            light = (gray(layers, smoothing).astype(np.float32) / 255.0) ** np.float32(gamma)
+            if contrast > 0:
+                light += (1.0 - light) / np.float32(contrast)
+            return light
+        return blurred_rows_getter(light_of, nz, sigma)
 
+    def roughness(smoothing: DetectorSmoothing | None) -> float:
+        # A small sample suffices to skip visually ineffective trials. The
+        # acceptance test below always reconstructs the entire volume.
+        layers = np.linspace(0, nz - 1, min(nz, 8)).round().astype(int).tolist()
+        codes = gray(layers, smoothing).astype(np.float32)
+        diff = np.diff(codes, axis=1)
+        diff *= (codes[:, 1:] > 0) & (codes[:, :-1] > 0)
+        return float(np.linalg.norm(diff))
+
+    displayed = displayed_for(None)
     stats = dose_statistics(engine, slices, displayed)
     ladder = None
+    smoothing = None
+    virtual = None
+    correction = None
     if calibration is not None:
         ladder = calibration.measure(engine, slices, displayed)
         stats["threshold"] = ladder["reference_dose"]
         stats["window"] = 0.0
-    virtual = None
-    if z_levels is not None and out_dir is not None and calibration is None:
-        # Virtual print of the frames as displayed: it also finds the exposure that
-        # reproduces the model best, which sets the recommended print time.
-        from spinslicer import virtual_print
+    else:
         virtual = virtual_print.simulate(engine, slices, displayed, stats["threshold"], z_levels,
                                          cancelled=cancelled)
+        # Downsampling adds a second anti-aliasing filter which the linear
+        # detector footprint in the dose model does not account for.
+        original = roughness(None) if upsample else 0.0
+        correction = {"strength": 0.0, "roughness_reduction": 0.0, "dose_compensation": False,
+                      "baseline_iou": virtual.metrics["iou"],
+                      "baseline_minus5_iou": virtual.metrics["minus5"]["iou"],
+                      "baseline_plus5_iou": virtual.metrics["plus5"]["iou"],
+                      "baseline_worst_iou_5pct": virtual.metrics["worst_iou_5pct"]}
+        if original > 0 and virtual.metrics["iou"] > 0:
+            report(0.83, "Проверка сглаживания...")
+            cylinder = solid_cylinder(slices)
+            pairs = None if cylinder else favorable_pairs(engine, slices, sinograms, virtual, check)
+            candidates = [DetectorSmoothing(pairs, strength) for strength in (1.0, 0.5)]
+            while candidates:
+                candidate = candidates.pop(0)
+                reduction = 1 - roughness(candidate) / original
+                if reduction < 0.01:
+                    continue
+                report(0.85 if candidate.strength == 1.0 else 0.88, "Проверка сглаживания...")
+                light = displayed_for(candidate)
+                trial_stats = dose_statistics(engine, slices, light)
+                trial = virtual_print.simulate(engine, slices, light, trial_stats["threshold"],
+                                               z_levels, cancelled=cancelled)
+                if (stats["window"] <= 0 or trial_stats["window"] > 0) and preserves_print(virtual, trial, slices):
+                    smoothing, stats, virtual = candidate, trial_stats, trial
+                    correction.update(strength=candidate.strength, roughness_reduction=reduction,
+                                      dose_compensation=candidate.correction is not None)
+                    break
+                if cylinder and candidate.strength == 1.0 and candidate.correction is None:
+                    flux = cylinder_flux(engine, slices, sinograms, trial, check)
+                    candidates.insert(0, DetectorSmoothing(None, 1.0, flux))
+                del trial
+        check()
         virtual_print.save(virtual, slices, out_dir)
     span = engine.span
     c = (np.arange(engine.N) + 0.5) * span / engine.N - span / 2
@@ -271,7 +326,8 @@ def _build_print_plan(engine: Any, slices: np.ndarray, sinograms: np.ndarray, gl
         plan["warnings"] = [w for w in plan["warnings"] if "окно процесса" not in w]
     if virtual is not None:
         plan["virtual_print"] = virtual.metrics
-    return plan
+        plan["detector_smoothing"] = correction
+    return plan, smoothing
 
 
 class SliceCancelled(Exception):
@@ -584,18 +640,27 @@ class SlicingEngine:
             target_h = nz
         else:
             target_h = max(int(round(output_res * model_height_mm / projection_span)), 1)
+        upsample = target_h >= nz and output_res >= detector
+        report(0.80, "План печати...")
+        print_plan_data, smoothing = _build_print_plan(
+            fast_engines[0], slices, sinograms, global_max, resin, params,
+            z_levels, out_dir, cancelled, report, upsample=upsample, calibration=calibration,
+        )
         mid_z = nz // 2
         mid_frame_row = int(np.clip(round((nz - mid_z - 0.5) * target_h / nz - 0.5), 0, target_h - 1))
         exported_mid_sinograms = np.empty((detector, num_frames), dtype=np.float32)
 
-        report(0.80, "Сохранение кадров...")
+        report(0.90, "Сохранение кадров...")
         save_step = max(1, num_frames // 20)
         import cv2
         gamma = float(params.projector_gamma)
-        upsample = target_h >= nz and output_res >= detector
+
         def export_frame(i: int) -> tuple[int, np.ndarray]:
-            frame = np.flipud(np.asarray(sinograms[:, :, i], dtype=np.float32))
+            frame = np.asarray(sinograms[:, :, i], dtype=np.float32)
             normalized = _projection_gray(frame, global_max, resin)
+            if smoothing is not None:
+                smoothing.apply(normalized, angle=i)
+            normalized = np.flipud(normalized)
             # Resize floating gray values before the single 8-bit quantization.
             if upsample:
                 # Same half-pixel linear interpolation as skimage, ~20x faster.
@@ -620,7 +685,7 @@ class SlicingEngine:
                     raise SliceCancelled()
                 exported_mid_sinograms[:, i] = row
                 if done_frames % save_step == 0:
-                    report(0.80 + 0.19 * (done_frames / num_frames),
+                    report(0.90 + 0.09 * (done_frames / num_frames),
                            f"Сохранение кадра {done_frames}/{num_frames}...")
 
         if cancelled():
@@ -647,11 +712,6 @@ class SlicingEngine:
                 f"optimizer={optimizer_name}\n"
             )
 
-        report(0.995, "План печати...")
-        print_plan_data = _build_print_plan(
-            fast_engines[0], slices, sinograms, global_max, resin, params,
-            z_levels=z_levels, out_dir=out_dir, cancelled=cancelled, calibration=calibration,
-        )
         with open(os.path.join(out_dir, "print_plan.json"), "w", encoding="utf-8") as handle:
             json.dump(print_plan_data, handle, ensure_ascii=False, indent=2)
 
