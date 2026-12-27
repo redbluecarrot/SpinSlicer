@@ -20,12 +20,12 @@ import time
 from typing import Any, Optional
 
 import numpy as np
-from PyQt6.QtCore import QEvent, QRect, QSettings, QSize, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QEvent, QRect, QSize, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QImage, QKeyEvent, QMouseEvent, QPainter
 from PyQt6.QtWidgets import QSizePolicy, QWidget
 
 from spinslicer import theme
-from spinslicer.constants import APP_ORG, APP_TITLE
+from spinslicer.preferences import app_settings, integer_setting
 
 W, H = 160, 120
 COLS, ROWS = 34, 19
@@ -650,7 +650,7 @@ class PixelGame(QWidget):
         self.setMouseTracking(True)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Preferred)
         self.setMinimumSize(W * 2, H * 2)
-        self._settings = QSettings(APP_ORG, APP_TITLE)
+        self._settings = app_settings()
         self.cure, self.layers, self.photon = Cure(), Layers(), Photon()
         self.games: list[Game] = [self.cure, self.layers, self.photon]
         self._game: Game = self.cure
@@ -693,7 +693,7 @@ class PixelGame(QWidget):
 
     def best(self, game: Optional[Game] = None) -> int:
         g = game or self._game
-        return int(self._settings.value(f"game/best_{g.key}", 0) or 0)
+        return integer_setting(self._settings, f"game/best_{g.key}")
 
     def sizeHint(self) -> QSize:  # noqa: N802
         return QSize(W * 2, H * 2)

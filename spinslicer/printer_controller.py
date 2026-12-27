@@ -10,15 +10,17 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import asdict
 from typing import Any, Callable, Optional
 
 from PyQt6 import sip
-from PyQt6.QtCore import QCoreApplication, QObject, QSettings, QTimer
+from PyQt6.QtCore import QCoreApplication, QObject, QTimer
 from PyQt6.QtWidgets import QInputDialog, QMessageBox, QWidget
 
 from spinslicer import printer_link, removable
-from spinslicer.constants import APP_ORG, APP_TITLE
-from spinslicer.i18n import tr
+from spinslicer.frame_io import load_manifest
+from spinslicer.i18n import num, tr
+from spinslicer.preferences import app_settings
 from spinslicer.printer_workers import CallWorker, DiscoverWorker, ProfileWorker
 from spinslicer.projector_canvas import RESOLUTIONS
 from spinslicer.spin_format import PrintJob, preview_from_frame, render_preview, spin_name
@@ -38,15 +40,26 @@ def load_json(path: str) -> Optional[dict[str, Any]]:
 def build_job(panel: Any, out_dir: str, name: str, frames: int, width: int, height: int,
               fps: float) -> PrintJob:
     """The print job for the frames in `out_dir` with the panel's current print settings."""
-    plan = load_json(os.path.join(out_dir, "print_plan.json")) or {}
-    manifest = load_json(os.path.join(out_dir, "manifest.json")) or {}
-    slice_parameters = manifest.get("slice_parameters") or {}
-    direction = int(slice_parameters.get("angle_direction", 1) or 1)
+    manifest = load_manifest(out_dir)
+    if manifest and (not manifest.complete or manifest.frame_count != frames):
+        raise ValueError(tr("Число кадров не совпадает с планом."))
+    if panel.run_manifest is not None and manifest != panel.run_manifest:
+        raise ValueError(tr("Параметры кадров изменились. Пересчитай свет."))
+    slice_parameters = manifest.slice_parameters if manifest else {}
+    plan = slice_parameters.get("print_plan")
+    if plan is None:  # pre-manifest frame sets
+        plan = load_json(os.path.join(out_dir, "print_plan.json")) or {}
+    if not isinstance(plan, dict):
+        raise ValueError(tr("Параметры кадров изменились. Пересчитай свет."))
+    direction = slice_parameters.get("angle_direction", 1)
+    if direction not in (1, -1) or isinstance(direction, bool):
+        raise ValueError(tr("Параметры кадров изменились. Пересчитай свет."))
     optics = slice_parameters.get("optics") or {}
+    canvas = panel.canvas_geometry()
     resin: dict[str, Any] = {
         "alpha_per_mm": float(optics.get("alpha_per_mm", panel.alpha_absorption.value())),
         "n_resin": float(optics.get("n_resin", panel.n_resin.value())),
-        "gel_dose_mj_cm3": float(panel.gel_dose.value()),
+        "gel_dose_mj_cm3": float(optics.get("gel_dose_mj_cm3", panel.gel_dose.value())),
     }
     resin["id"] = printer_link.resin_id(resin["alpha_per_mm"], resin["n_resin"])  # its correction on the printer
     printer: dict[str, Any] = {
@@ -55,27 +68,58 @@ def build_job(panel: Any, out_dir: str, name: str, frames: int, width: int, heig
         "immersion": bool(panel.has_bath()),
         "projector": {
             "width": int(width), "height": int(height),
-            "irradiance_mw_cm2": float(panel.projector_irradiance.value()),
+            "irradiance_mw_cm2": float(optics.get("irradiance_mw_cm2", panel.projector_irradiance.value())),
             "refresh_hz": float(panel.projector_hz.value()),
-            "gamma": float(panel.projector_gamma.value()),
-            "contrast": float(panel.projector_contrast.value()),
-            "vial_width_px": int(panel.output_res.value_int()),
-            "offset_px": [int(panel.offset_x.value()), int(panel.offset_y.value())],
+            "gamma": float(optics.get("projector_gamma", panel.projector_gamma.value())),
+            "contrast": float(optics.get("projector_contrast", panel.projector_contrast.value())),
+            "vial_width_px": int(slice_parameters.get("output_res", panel.output_res.value_int())),
+            "offset_px": [canvas.offset_x, canvas.offset_y],
         },
     }
     if panel.printer_profile_id():
         printer["profile_id"] = panel.printer_profile_id()
     return PrintJob(name=name, frames=frames, fps=fps, width=width, height=height,
-                    angle_direction=direction if direction in (1, -1) else 1, plan=plan,
+                    angle_direction=direction, plan=plan,
                     exposure=float(panel.exposure_factor()), brightness=float(panel.brightness_factor()),
                     resin=resin, printer=printer,
-                    offset_px=(int(panel.offset_x.value()), int(panel.offset_y.value())))
+                    offset_px=(canvas.offset_x, canvas.offset_y))
+
+
+def plan_summary(plan: printer_link.PrinterPlan) -> str:
+    """Keep printer time, dose error and any corrections distinct from the slicer's estimate."""
+    summary = tr("Принтер рассчитал {turns} об. за {time} с при {rpm} об/мин.").format(
+        turns=plan.turns, time=num(plan.time_s, 2), rpm=num(plan.rpm, 2))
+    if plan.deviation_pct is not None:
+        sign = "+" if plan.deviation_pct > 0.05 else ""
+        dev = plan.deviation_pct if abs(plan.deviation_pct) >= 0.05 else 0.0
+        summary += " " + tr("Отклонение от заданной дозы {error} %.").format(error=sign + num(dev))
+    else:
+        summary += " " + tr("Доза не рассчитана. Принтер взял число оборотов из настроек.")
+    if abs(plan.exposure_factor - 1) > 0.0001:
+        summary += " " + tr("Поправка принтера ×{factor}.").format(factor=num(plan.exposure_factor, 3))
+    if not plan.cadence_ok:
+        summary += " " + tr("Проектор будет показывать кадры разное время.")
+    return summary
+
+
+def plan_blocker(plan: printer_link.PrinterPlan) -> str:
+    if plan.vial_mismatch:
+        return tr("На принтере другая ширина колбы. Обнови профиль и пересчитай свет.")
+    if plan.other_printer:
+        return tr("Файл рассчитан для другого принтера. Проверь подключение и профиль.")
+    if plan.max_rpm is not None and plan.rpm > plan.max_rpm + 1e-9:
+        return tr("Проектор пропустит кадры. Снизь скорость до {rpm} об/мин или ниже.").format(
+            rpm=num(plan.max_rpm, 4))
+    if plan.rpm < 1 or plan.rpm > 30:
+        return tr("Принтер поддерживает скорость от 1 до 30 об/мин.")
+    return ""
 
 
 def state_text(state: dict[str, Any]) -> tuple[str, str, bool, bool]:
     """What to show for the printer's /api/state: (kind, text, warn, still going)."""
     what, progress, turn, turns, left = printer_link.describe_state(state)
-    msg = str(state.get("msg") or (state.get("request") or {}).get("error") or "").strip()
+    request = state.get("request")
+    msg = str((request.get("error") if isinstance(request, dict) else None) or state.get("msg") or "").strip()
     final = {"cancelled": (tr("Печать отменена на экране принтера."), False),
              "expired": (tr("Принтер не дождался ответа на экране (10 минут)."), True),
              "replaced": (tr("На принтере запустили другую печать."), True),
@@ -86,7 +130,7 @@ def state_text(state: dict[str, Any]) -> tuple[str, str, bool, bool]:
         text, warn = final[what]
         return what, text, warn, False
     if what == "waiting_confirm":
-        return what, tr("Подтверди печать на экране принтера: джойстик вправо."), False, True
+        return what, tr("Нажми энкодер на принтере."), False, True
     if what == "starting":
         return what, tr("Принтер готовится: разгон, прогрев, пауза до света…"), False, True
     mins, secs = divmod(int(left + 0.99), 60)
@@ -104,15 +148,24 @@ class PrinterController(QObject):
         self._out_dir = out_dir
         self._model = model
         self._log = log
-        self._settings = QSettings(APP_ORG, APP_TITLE)
+        self._settings = app_settings()
         self._discover: Optional[DiscoverWorker] = None
         self._profile: Optional[ProfileWorker] = None
+        self._connection_number = 0
         self._connected: Optional[printer_link.PrinterAddress] = None
         self._printer_settings: dict[str, Any] = {}   # printer_link.profile_settings of the connected one
-        self._suggestion: Optional[tuple[str, float]] = None   # (resin id, gel dose) the printer's answers suggest
+        self._suggestion: tuple[str, float, float] | None = None  # resin id, previous and proposed gel dose
+        self._history: dict[str, Any] = {}
+        self._history_number = 0
+        self._applying_dose = False
         self._profile_raw: Optional[dict[str, Any]] = None   # its GET /api/printer, as sent
         self._calls: list[CallWorker] = []
         self._printing: Optional[printer_link.PrinterAddress] = None   # the print the slicer follows
+        self._preparing: tuple | None = None
+        self._request_id = ""
+        self._job_seq: int | None = None
+        self._waiting = False
+        self._closing = False
         self._polling = False
         self._poll = QTimer(self)
         self._poll.setInterval(1000)
@@ -121,6 +174,9 @@ class PrinterController(QObject):
         projector_tab.spin_extras = self._extras
         projector_tab.spinFailed.connect(self._on_spin_failed)
         panel.printer_box.currentIndexChanged.connect(self._on_printer_chosen)
+        for field in (panel.gel_dose, panel.n_resin, panel.alpha_absorption):
+            field.valueChanged.connect(self._update_suggestion)
+        panel.exposureChanged.connect(self._update_suggestion)
         app = QCoreApplication.instance()
         if app is not None:
             app.aboutToQuit.connect(self.shutdown)
@@ -132,16 +188,28 @@ class PrinterController(QObject):
             except printer_link.PrinterError:
                 pass
 
-    def shutdown(self) -> None:
+    def shutdown(self) -> bool:
         """Before the app goes: let the printer requests in flight finish (a QThread destroyed
         while running takes the whole process down). Each gives up after its own timeout."""
         self._poll.stop()
-        for worker in [self._profile, self._discover, *self._calls]:
+        self._closing = True
+        for worker in [*self.findChildren(ProfileWorker), self._discover, *self._calls]:
             if worker is not None and not sip.isdeleted(worker) and worker.isRunning():
-                worker.wait(12000)
+                if not worker.wait(12000):
+                    self._closing = False
+                    if self._printing is not None:
+                        self._poll.start()
+                    return False
+        return True
 
     # ------------------------------------------------------------------ job
     def _name(self) -> str:
+        manifest = self._panel.run_manifest
+        if manifest:
+            if manifest.slice_parameters.get("model_type") == "calibration_ladder":
+                return "calibration_ladder"
+            if manifest.source_name:
+                return os.path.splitext(os.path.basename(manifest.source_name))[0]
         node = self._model()
         source = getattr(node, "source_path", "") if node is not None else ""
         return os.path.splitext(os.path.basename(source))[0] if source else "print"
@@ -153,13 +221,17 @@ class PrinterController(QObject):
         return build_job(self._panel, out_dir, self._name(), frames, width, height, fps)
 
     def _extras(self) -> tuple[Optional[bytes], Optional[dict[str, Any]]]:
-        out_dir = self._out_dir()
-        settings = load_json(os.path.join(out_dir, "manifest.json")) if out_dir else None
+        manifest = self._panel.run_manifest
+        settings = asdict(manifest) if manifest is not None else None
         preview: Optional[bytes] = None
         try:
-            node = self._model()
-            if node is not None:
-                mesh = node.get_transformed_mesh()
+            if manifest and manifest.slice_parameters.get("model_type") == "calibration_ladder":
+                from spinslicer.calibration import Ladder
+                mesh = Ladder().mesh()
+            else:
+                node = self._model()
+                mesh = node.get_transformed_mesh() if node is not None else None
+            if mesh is not None:
                 preview = render_preview(mesh.vertices, mesh.faces)
         except Exception:  # noqa: BLE001 - the preview is optional
             preview = None
@@ -175,6 +247,7 @@ class PrinterController(QObject):
             "spin_export": lambda: self._tab.export_spin(), "spin_print": self.print_now,
             "spin_stick": self.to_stick, "spin_stop": self.stop, "printer_find": self.find,
             "printer_manual": self.ask_address, "printer_connect": lambda: self.connect_printer(),
+            "printer_refresh": lambda: self.connect_printer(self._connected),
             "printer_disconnect": self.disconnect_printer,
             "printer_write": self.write_to_printer,
             "printer_apply_dose": self.apply_dose,
@@ -190,10 +263,11 @@ class PrinterController(QObject):
 
         def alive(callback: Callable[[Any], Any]) -> Callable[[Any], None]:
             # the window may be gone by the time the printer answers (closed mid-request)
-            return lambda value: None if sip.isdeleted(self) else callback(value)
+            return lambda value: None if sip.isdeleted(self) or self._closing else callback(value)
         worker.done.connect(alive(done))
         worker.failed.connect(alive(failed))
         worker.finished.connect(lambda: self._calls.remove(worker) if worker in self._calls else None)
+        worker.finished.connect(worker.deleteLater)
         self._calls.append(worker)
         worker.start()
 
@@ -220,38 +294,135 @@ class PrinterController(QObject):
                    "сразу. Обнови SpinPrinter (на Raspberry Pi ещё раз команду установки) или "
                    "печатай с флешки."))
             return
-        # first: is it free? (the file is packed and sent only then, not to hear "busy" after)
+        if self._preparing is not None or self._closing:
+            return
+        self._preparing = (printer, self._connection_number, self._panel.print_signature())
+        self._panel.set_print_pending(True)
         self._panel.set_print_status(tr("Проверяю принтер…"))
         self._call(printer_link.get_state, printer,
                    done=lambda state: self._send_if_free(printer, state),
-                   failed=lambda msg: self._panel.set_print_status(f"{tr('Нет связи с принтером:')} {msg}",
-                                                                   warn=True))
+                   failed=lambda msg: self._end_send(f"{tr('Нет связи с принтером:')} {msg}"))
 
-    def _send_if_free(self, printer: printer_link.PrinterAddress, state: Any) -> None:
-        if isinstance(state, dict) and printer_link.is_busy(state):
-            self._panel.set_print_status(tr("Принтер сейчас печатает. Дождись конца или останови печать "
-                                            "на принтере."), warn=True)
+    def _end_send(self, message: str = "", *, warn: bool = True) -> None:
+        self._preparing = None
+        self._panel.set_print_pending(False)
+        self._panel.set_print_status(message, warn=bool(message) and warn)
+
+    def _still_current(self) -> bool:
+        if self._closing or self._preparing is None:
+            return False
+        if self._preparing != (self._connected, self._connection_number, self._panel.print_signature()):
+            self._end_send(tr("Принтер, модель или настройки изменились. Проверь их и отправь файл снова."))
+            return False
+        return True
+
+    def _can_send(self, state: dict) -> bool:
+        if not self._still_current():
+            return False
+        settings = state.get("settings")
+        actual = settings.get("printer_id") if isinstance(settings, dict) else None
+        expected = self._printer_settings.get("profile_id")
+        if actual and expected and actual != expected:
+            self._end_send(tr("Файл рассчитан для другого принтера. Проверь подключение и профиль."))
+            return False
+        if isinstance(settings, dict):
+            changed = printer_link.changed_profile_fields(self._printer_settings, settings)
+            if changed:
+                self._panel.require_profile_refresh()
+                if "vial_width_px" in changed:
+                    self._end_send(tr("На принтере другая ширина колбы. Обнови профиль и пересчитай свет."))
+                else:
+                    labels = ", ".join(tr(printer_link.PROFILE_FIELDS[key][0]) for key in changed)
+                    self._end_send(tr("Проверь настройки принтера ({fields}). Обнови профиль.").format(fields=labels))
+                return False
+        if "version" in state and not printer_link.can_confirm({"software": {"spinpi": state["version"]}}):
+            self._end_send(tr("Обнови принтер"))
+            return False
+        if printer_link.is_busy(state):
+            self._end_send(tr("Принтер печатает или ждёт подтверждения. Проверь его экран."))
+            return False
+        if state.get("esp") is False:
+            self._end_send(tr(printer_link.ERROR_CODES["no_screen"]))
+            return False
+        if state.get("hdmi") is False:
+            self._end_send(tr(printer_link.ERROR_CODES["no_hdmi"]))
+            return False
+        return True
+
+    def _send_if_free(self, printer: printer_link.PrinterAddress, state: dict) -> None:
+        if not self._can_send(state):
             return
-        if self._tab.export_spin(printer, on_uploaded=lambda _label, answer: self._after_upload(printer, answer)):
-            self._panel.set_print_status(tr("Готовлю файл и отправляю на принтер…"))
-            self._log(f"{tr('Отправка на принтер')} {printer.label}…")
+        if not self._panel.output_dir() or self._panel.frame_clipped():
+            self._end_send(tr("Сначала рассчитай свет."))
+            return
+        seen = self._printer_settings
+        size = (seen.get("projector_width"), seen.get("projector_height"))
+        if all(size) and size != self._panel.screen_size():
+            self._panel.require_profile_refresh()
+            self._end_send(tr("Размер видео не совпадает с разрешением проектора. Обнови профиль принтера."))
+            return
+        if seen.get("vial_width_px") and seen["vial_width_px"] != self._panel.output_res.value_int():
+            self._panel.require_profile_refresh()
+            self._end_send(tr("На принтере другая ширина колбы. Обнови профиль и пересчитай свет."))
+            return
+        self._panel.set_print_status(tr("Готовлю файл и отправляю на принтер…"))
+        self._log(f"{tr('Отправка на принтер')} {printer.label}…")
+        if not self._tab.export_spin(printer, on_uploaded=lambda _label, answer: self._after_upload(printer, answer)):
+            self._end_send()
 
     def _after_upload(self, printer: printer_link.PrinterAddress, answer: object) -> None:
+        if not self._still_current():
+            return
         name = answer.get("name", "") if isinstance(answer, dict) else ""
-        if not name:
-            self._panel.set_print_status(tr("Принтер не назвал загруженный файл."), warn=True)
+        if not isinstance(name, str) or not name:
+            self._end_send(tr("Принтер не назвал загруженный файл."))
             return
         self._log(f"{tr('Отправлено на принтер')} {printer.label}: {name}")
-        self._call(printer_link.start_print, printer, name,
-                   done=lambda _request: self._start_following(printer),
-                   failed=lambda msg: self._panel.set_print_status(f"{tr('Принтер не принял печать:')} {msg}",
-                                                                   warn=True))
+        self._panel.set_print_status(tr("Проверяю план печати…"))
+        self._call(printer_link.get_plan, printer, name,
+                   done=lambda plan: self._review_plan(printer, name, plan),
+                   failed=lambda msg: self._end_send(f"{tr('План печати недоступен.')} {msg}"))
 
-    def _start_following(self, printer: printer_link.PrinterAddress) -> None:
+    def _review_plan(self, printer: printer_link.PrinterAddress, name: str, plan: printer_link.PrinterPlan) -> None:
+        if not self._still_current():
+            return
+        summary = plan_summary(plan)
+        self._log(summary)
+        self._panel.set_printer_plan(summary)
+        blocked = plan_blocker(plan)
+        if blocked:
+            if plan.vial_mismatch:
+                self._panel.require_profile_refresh()
+            self._end_send(blocked)
+            return
+        if plan.needs_review:
+            warning = ""
+            if plan.deviation_pct is not None:
+                warning = tr("Отклонение больше допуска ±{limit} %.").format(limit=num(plan.tolerance_pct or 0))
+            question = "\n\n".join(filter(None, (summary, warning, tr("Запросить подтверждение на принтере?"))))
+            if QMessageBox.question(self._window, tr("Проверь экспозицию"), question,
+                                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                                    QMessageBox.StandardButton.No) != QMessageBox.StandardButton.Yes:
+                self._end_send(tr("Файл загружен. Печать не запрошена."), warn=False)
+                return
+        if not self._still_current():
+            return
+        # The printer could have accepted another client while we encoded the video.
+        def submit(state: dict) -> None:
+            if self._can_send(state):
+                self._call(printer_link.start_print, printer, name,
+                           done=lambda request: self._start_following(printer, request),
+                           failed=lambda msg: self._end_send(f"{tr('Принтер не принял печать:')} {msg}"))
+        self._call(printer_link.get_state, printer, done=submit,
+                   failed=lambda msg: self._end_send(f"{tr('Нет связи с принтером:')} {msg}"))
+
+    def _start_following(self, printer: printer_link.PrinterAddress, request: dict) -> None:
         self._printing = printer
-        self._panel.set_print_status(tr("Подтверди печать на экране принтера: джойстик вправо."))
-        if hasattr(self._panel, "set_print_progress"):
-            self._panel.set_print_progress("Ждёт подтверждения на экране принтера", None, "джойстик вправо — печатать")
+        self._request_id = request["id"]
+        self._job_seq = request.get("job_seq")
+        self._waiting = request["state"] == "waiting_confirm"
+        self._panel.set_print_progress(*printer_link.print_stage({"request": request}))
+        self._end_send()
         self._poll.start()
 
     def _poll_state(self) -> None:
@@ -262,15 +433,30 @@ class PrinterController(QObject):
 
         def done(state: Any) -> None:
             self._polling = False
-            self._show_state(state if isinstance(state, dict) else {})
+            if printer == self._printing:
+                self._show_state(state if isinstance(state, dict) else {})
 
         def failed(msg: str) -> None:
             self._polling = False
-            self._panel.set_print_status(f"{tr('Нет связи с принтером:')} {msg}", warn=True, stoppable=True)
+            if printer == self._printing:
+                self._panel.set_print_status(f"{tr('Нет связи с принтером:')} {msg}", warn=True, stoppable=True)
         self._call(printer_link.get_state, printer, done=done, failed=failed)
 
     def _show_state(self, state: dict[str, Any]) -> None:
+        request = state.get("request") or {}
+        # A second client can replace the last request on SpinPi. Do not follow
+        # that client's job or offer to stop it or rate its result.
+        if self._request_id and (
+            request.get("id") != self._request_id
+            or (self._job_seq is not None and request.get("job_seq") != self._job_seq)
+            or (request.get("state") == "started" and (state.get("job") or {}).get("id", self._request_id)
+                != self._request_id)
+        ):
+            state = {"request": {"state": "replaced"}}
+        elif request.get("job_seq") is not None:
+            self._job_seq = request["job_seq"]
         what, text, warn, going = state_text(state)
+        self._waiting = what == "waiting_confirm"
         printer = self._printing
         if not going:
             self._poll.stop()
@@ -282,7 +468,11 @@ class PrinterController(QObject):
             self._panel.set_print_status("" if going else text, warn=warn and not going, stoppable=False)
         else:
             self._panel.set_print_status(text, warn=warn, stoppable=going and what != "waiting_confirm")
-        if what == "done" and printer is not None:
+        history = state.get("history")
+        latest = history[-1] if isinstance(history, list) and history and isinstance(history[-1], dict) else {}
+        if (what == "done" and printer is not None and not latest.get("result")
+                and latest.get("id") == self._request_id and latest.get("n") is not None):
+            self._history_number = latest["n"]
             self._ask_result(printer)
 
     def _ask_result(self, printer: printer_link.PrinterAddress) -> None:
@@ -299,24 +489,47 @@ class PrinterController(QObject):
         result = buttons.get(box.clickedButton())
         if result is None:
             return
-        self._call(printer_link.send_result, printer, result,
-                   done=lambda answer: self._log(f"{tr('Ответ отправлен на принтер')}: {tr(result)}"
-                                                 + (f" · {tr('поправка')} {answer.get('factor_pct'):+.0f} %"
-                                                    if isinstance(answer, dict) and answer.get("factor_pct") is not None
-                                                    else "")),
-                   failed=lambda msg: self._log(f"{tr('Ответ не отправлен:')} {msg}"))
+        def sent(answer: dict) -> None:
+            factor = answer.get("factor_pct")
+            suffix = f" · {tr('поправка')} {factor:+.0f} %" if isinstance(factor, (float, int)) else ""
+            self._log(f"{tr('Ответ отправлен на принтер')}: {tr(result)}{suffix}")
+            if printer == self._connected:
+                self.load_suggestion()
+
+        self._call(printer_link.rate_print, printer, result, self._request_id, self._history_number,
+                   done=sent, failed=lambda msg: self._log(f"{tr('Ответ не отправлен:')} {tr(msg)}"))
 
     def stop(self) -> None:
         printer = self._printing
         if printer is None:
             return
-        if QMessageBox.question(self._window, tr("Остановить печать?"),
-                                tr("Свет погаснет, деталь останется недосвеченной.")) != QMessageBox.StandardButton.Yes:
+        waiting = self._waiting
+        title = tr("Отменить заявку?") if waiting else tr("Остановить печать?")
+        body = (tr("Запрос исчезнет с экрана принтера.") if waiting
+                else tr("Свет погаснет, деталь останется недосвеченной."))
+        if QMessageBox.question(self._window, title, body) != QMessageBox.StandardButton.Yes:
             return
-        self._call(printer_link.stop_print, printer, done=lambda _r: self._poll_state(),
-                   failed=lambda msg: QMessageBox.warning(self._window, tr("Не удалось остановить"), msg))
+        if printer != self._printing or waiting != self._waiting:
+            return
+        def checked(state: dict) -> None:
+            if self._printing != printer:
+                return
+            self._show_state(state)
+            if self._printing != printer or waiting != self._waiting:
+                return
+            self._call(printer_link.cancel_request if waiting else printer_link.stop_print,
+                       printer, done=lambda _r: self._poll_state(), failed=failed)
+
+        def failed(message: str) -> None:
+            if waiting:
+                message += "\n" + tr("Отмени заявку на экране принтера.")
+            QMessageBox.warning(self._window, tr("Не удалось остановить"), message)
+        self._call(printer_link.get_state, printer, done=checked, failed=failed)
 
     def _on_spin_failed(self, msg: str) -> None:
+        if self._preparing is not None:
+            self._end_send(tr("Файл не отправлен.") if msg else "")
+            return
         if self._printing is None:
             self._panel.set_print_status(tr("Файл не отправлен.") if msg else "", warn=bool(msg))
 
@@ -371,6 +584,8 @@ class PrinterController(QObject):
         self._discover.start()
 
     def _on_found(self, printers: list) -> None:
+        if self._closing:
+            return
         self._panel.set_printers(printers)
         if printers:
             self._log(f"{tr('Найдено принтеров:')} {len(printers)}")
@@ -381,8 +596,8 @@ class PrinterController(QObject):
 
     def ask_address(self) -> Optional[printer_link.PrinterAddress]:
         current = self._panel.selected_printer()
-        default = current.host if current is not None else str(
-            self._settings.value(SETTINGS_ADDRESS, "") or printer_link.first_known_host())
+        default = current.endpoint if current is not None else str(
+            self._settings.value(SETTINGS_ADDRESS, "") or printer_link.DEFAULT_HOST)
         text, ok = QInputDialog.getText(self._window, tr("Адрес принтера"),
                                         tr("IP-адрес или имя принтера, например spinprinter.local"),
                                         text=default)
@@ -400,13 +615,24 @@ class PrinterController(QObject):
 
     def _on_printer_chosen(self, _index: int = 0) -> None:
         if self._panel.selected_printer() is None:
-            self._connected = None
-            self._panel.set_printer_connected(False, tr("не подключён"))
+            self.disconnect_printer()
             return
         self.connect_printer()
 
     def _connect_stored(self) -> None:
-        self.connect_printer()
+        if not self._closing and not self._connection_number and self._panel.selected_printer() is not None:
+            self.connect_printer()
+
+    def _clear_connection(self) -> None:
+        self._connection_number += 1
+        self._profile = None
+        self._connected = None
+        self._profile_raw = None
+        self._printer_settings = {}
+        self._history = {}
+        self._applying_dose = False
+        self._suggestion = None
+        self._panel.set_dose_suggestion(0, None, 0)
 
     def connect_printer(self, printer: Optional[printer_link.PrinterAddress] = None) -> None:
         """Talk to the chosen printer (or `printer`) and take its profile into the slicer."""
@@ -414,28 +640,34 @@ class PrinterController(QObject):
         if printer is None:
             self.ask_address()          # chooses one, and connects to it
             return
-        self._settings.setValue(SETTINGS_ADDRESS, f"{printer.host}:{printer.port}")
-        self._connected = None
+        if self._closing:
+            return
+        self._clear_connection()
+        self._settings.setValue(SETTINGS_ADDRESS, printer.endpoint)
         self._panel.set_printer_connected(False, f"{tr('Подключаюсь к')} {printer.label}…", state="busy")
         self._profile = ProfileWorker(printer, parent=self)
         self._profile.loaded.connect(self._on_profile)
         self._profile.failed.connect(self._on_profile_failed)
+        self._profile.finished.connect(self._profile.deleteLater)
         self._profile.start()
 
     def disconnect_printer(self) -> None:
         """Forget the connection: the printer stays chosen, but it is not talked to until Connect."""
-        self._connected = None
-        self._printer_settings = {}
+        self._clear_connection()
         self._settings.setValue(SETTINGS_ADDRESS, "")     # not reconnected on the next start
         self._panel.set_printer_connected(False, tr("Принтер не подключён"), state="off")
         self._log(tr("Принтер отключён."))
 
     def _on_profile_failed(self, address: printer_link.PrinterAddress, msg: str) -> None:
+        if self._closing or (self.sender() is not None and self.sender() is not self._profile):
+            return
         self._log(f"{tr('Принтер недоступен:')} {msg}")
         self._panel.set_printer_connected(False, f"{tr('Не подключён:')} {address.label} {tr('не отвечает')}",
                                           state="error")
 
     def _on_profile(self, address: printer_link.PrinterAddress, profile: Optional[dict]) -> None:
+        if self._closing or (self.sender() is not None and self.sender() is not self._profile):
+            return
         self._connected = address
         self._profile_raw = profile if isinstance(profile, dict) else None
         if profile is None:
@@ -468,35 +700,62 @@ class PrinterController(QObject):
         return (printer_link.resin_id(p.alpha_absorption.value(), p.n_resin.value()), float(p.gel_dose.value()))
 
     def load_suggestion(self) -> None:
-        """Read the printer's log: do its answers for this resin say the gel dose should be another?"""
-        printer = self._connected
-        if printer is None or not hasattr(self._panel, "set_dose_suggestion"):
+        printer, connection = self._connected, self._connection_number
+        if printer is None:
             return
-        rid, gel = self._resin_now()
 
-        def got(history: Any) -> None:
-            found = printer_link.dose_suggestion(history if isinstance(history, dict) else {}, rid, gel)
-            if found and abs(found[0] / max(gel, 1e-9) - 1) > 0.01:  # a change worth a look
-                self._suggestion = (rid, found[0])
-                self._panel.set_dose_suggestion(gel, found[0], found[1])
-            else:
-                self._suggestion = None
-                self._panel.set_dose_suggestion(gel, None, 0)
+        def got(history: dict) -> None:
+            if self._connection_number != connection:
+                return
+            pid = self._printer_settings.get("profile_id")
+            if pid and history.get("printer_id") not in (None, pid):
+                return
+            self._history = history
+            self._update_suggestion()
+
         self._call(printer_link.get_history, printer, done=got, failed=lambda _m: None)
 
-    def apply_dose(self) -> None:
-        """Take the suggestion into the gel dose; the printer's correction for this resin goes back to 1,
-        or the same correction would count twice."""
-        printer, sug = self._connected, getattr(self, "_suggestion", None)
-        if printer is None or not sug:
-            return
-        rid, dose = sug
-        self._panel.gel_dose.setValue(round(dose, 1))
+    def _update_suggestion(self) -> None:
+        rid, gel = self._resin_now()
         self._suggestion = None
-        self._panel.set_dose_suggestion(dose, None, 0)
-        self._call(printer_link.reset_resin_factor, printer, rid,
-                   done=lambda _r: self._log(f"{tr('Доза геля')}: {dose:.1f} · {tr('поправка смолы на принтере сброшена')}"),
-                   failed=lambda msg: self._log(f"{tr('Поправка на принтере не сброшена:')} {msg}"))
+        if not self._applying_dose and self._history and self._panel.exposure_factor() == 1.0:
+            found = printer_link.dose_suggestion(self._history, rid, gel)
+            if found:
+                dose = round(found[0], 1)
+                if 0 < dose <= 5000 and abs(dose - gel) > 0.01 * gel:
+                    self._suggestion = (rid, gel, dose)
+                    self._panel.set_dose_suggestion(gel, dose, found[1])
+                    return
+        self._panel.set_dose_suggestion(gel, None, 0)
+
+    def apply_dose(self) -> None:
+        """Only change the local dose after the printer has reset its resin correction."""
+        printer, sug, connection = self._connected, self._suggestion, self._connection_number
+        if printer is None or not sug or self._applying_dose:
+            return
+        rid, previous, dose = sug
+        if self._resin_now() != (rid, previous) or self._panel.exposure_factor() != 1.0:
+            self._update_suggestion()
+            return
+        self._applying_dose = True
+        self._update_suggestion()
+
+        def reset(_reply: dict) -> None:
+            if connection == self._connection_number:
+                self._applying_dose = False
+                if self._resin_now() == (rid, previous) and self._panel.exposure_factor() == 1.0:
+                    self._panel.gel_dose.setValue(dose)
+                    self._log(f"{tr('Доза геля')}: {num(dose)} · {tr('поправка смолы на принтере сброшена')}")
+                    return
+            self._log(tr("Поправка сброшена. Настройки изменились, поэтому доза осталась прежней."))
+
+        def failed(message: str) -> None:
+            if connection == self._connection_number:
+                self._applying_dose = False
+                self._update_suggestion()
+            self._log(f"{tr('Поправка на принтере не сброшена:')} {message}")
+
+        self._call(printer_link.reset_resin_factor, printer, rid, done=reset, failed=failed)
 
     def write_to_printer(self) -> None:
         """Store the slicer's vial, projector and calibration on the printer, after showing what changes."""
@@ -519,6 +778,8 @@ class PrinterController(QObject):
 
         def written(_result: Any) -> None:
             self._log(tr("Настройки записаны в принтер."))
-            self.connect_printer(printer)
+            if self._connected == printer and self._connection_number == connection:
+                self.connect_printer(printer)
+        connection = self._connection_number
         self._call(printer_link.write_profile, printer, values, done=written,
                    failed=lambda msg: QMessageBox.warning(self._window, tr("Не удалось записать в принтер"), msg))

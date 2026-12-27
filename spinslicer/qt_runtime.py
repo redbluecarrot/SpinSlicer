@@ -9,6 +9,24 @@ from pathlib import Path
 _dll_directory_handles: list[object] = []
 
 
+def resource_path(relative_path: str) -> str:
+    """Resolve the same assets from a checkout, a portable executable or an installed wheel."""
+    bundle = getattr(sys, "_MEIPASS", None)
+    if isinstance(bundle, str):
+        return str(Path(bundle) / relative_path)
+    source = Path(__file__).resolve().parent.parent
+    if (source / "pyproject.toml").is_file() and (source / relative_path).exists():
+        return str(source / relative_path)
+    import site
+    import sysconfig
+
+    for location in (source, Path(sysconfig.get_path("data")), Path(site.getuserbase())):
+        path = location / "share" / "spinslicer" / relative_path
+        if path.exists():
+            return str(path)
+    return str(source / relative_path)
+
+
 def _qt_bin_candidates() -> list[Path]:
     candidates: list[Path] = []
 

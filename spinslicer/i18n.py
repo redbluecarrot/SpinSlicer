@@ -17,6 +17,18 @@ _language = "ru"
 # Russian UI strings so applying the English layer does not alter the Russian
 # fallback or the public API.
 _EN: dict[str, str] = {
+    "Часть кадра за пределами экрана. Проверь разрешение и сдвиг.":
+        "The frame extends past the screen. Check the resolution and offsets.",
+    "Проверь исходные PNG или пересчитай свет.":
+        "Check the original PNG files or recalculate the projections.",
+    "Не удалось прочитать параметры кадров. Пересчитай свет.":
+        "Could not read the frame settings. Recalculate the projections.",
+    "Модель или настройки изменились во время расчёта. Пересчитай свет.":
+        "The model or settings changed while the calculation was running. Recalculate the projections.",
+    "Деталь выходит за поле по высоте. Сдвинь её к середине колбы.":
+        "The part extends beyond the projection field. Move it towards the centre of the vial.",
+    "Файл STL изменился при загрузке. Открой его ещё раз.":
+        "The STL file changed during import. Open it again.",
     "Нет расчёта выдержки. Укажите облучённость проектора и поглощение смолы в настройках.":
         "No exposure plan. Enter projector irradiance and resin absorption in Settings.",
     "Выдержка не откалибрована. Напечатайте шкалу дозы в разделе «Смола».":
@@ -127,6 +139,14 @@ _EN: dict[str, str] = {
 }
 
 _RU: dict[str, str] = {
+    "The part is too thin for this resolution. Turn it or increase the resolution.":
+        "Деталь слишком тонкая для этого разрешения. Поверни её или увеличь разрешение.",
+    "Model is very close to the vat wall.": "Деталь близко к стенке колбы.",
+    "Model is very close to the top or bottom of the vat.": "Деталь близко к верхней или нижней границе печати.",
+    "Mesh contains NaN or infinite coordinates.": "В STL есть вершины с некорректными координатами.",
+    "Mesh has a zero-sized or non-finite axis.": "Хотя бы один размер детали равен нулю или не определён.",
+    "projector_contrast must be 0 (ideal) or at least 10.":
+        "Для контраста выбери 0 (идеальный чёрный) или значение от 10.",
 }
 
 # Auto-populate reverse mappings so English strings translate to Russian seamlessly
@@ -591,7 +611,8 @@ _EN.update({
     "Экспозиция": "Exposure", "Яркость": "Brightness",
     "Засветка завершена: доза набрана.": "Exposure finished: the dose is delivered.",
     "Загружено:": "Loaded:", "верш.": "vertices", "гран.": "faces",
-    "Preflight отчёт:": "Preflight report:",
+    "Проверка модели не пройдена.": "Model check failed.",
+    "До {layers} слоёв · оценка памяти {memory} ГиБ": "Up to {layers} layers · estimated memory {memory} GiB",
     "Сохранено": "Saved", "кадров в:": "frames to:",
 })
 _EN_TEMPLATES.update({
@@ -610,6 +631,18 @@ def num(value: float, digits: int = 1) -> str:
     """A number with the interface's decimal separator (comma in Russian, point in English)."""
     text = f"{value:.{digits}f}"
     return text.replace(".", ",") if _language == "ru" else text
+
+
+def triangle_count(count: int) -> str:
+    if _language == "en":
+        return "1 triangle" if count == 1 else f"{count:,} triangles"
+    unit = "треугольников"
+    if not 11 <= count % 100 <= 14:
+        if count % 10 == 1:
+            unit = "треугольник"
+        elif 2 <= count % 10 <= 4:
+            unit = "треугольника"
+    return f"{count:,} {unit}".replace(",", "\u202f")
 
 _EN.update({
     "Настройки или деталь изменились — кадры устарели. Пересчитай свет.":
@@ -645,8 +678,105 @@ _EN.update({
         "The printer's board firmware does not ask \"Print?\": update it.",
     "Принтер не понял запрос.": "The printer did not understand the request.",
     "Принтер отказал запросу из этой программы.": "The printer refused a request from this program.",
-    "Ждёт подтверждения на экране принтера": "Waits for a yes on the printer's screen",
-    "джойстик вправо — печатать": "joystick right to print",
+    "Ждёт подтверждения на экране принтера": "Confirm on the printer screen",
+    "Сохранить .spin": "Save .spin",
+    "Обновить профиль": "Refresh profile",
+    "Проверь настройки принтера ({fields}). Обнови профиль.":
+        "Check the changed printer settings ({fields}). Refresh the profile.",
+    "Загрузить настройки принтера. Может потребоваться пересчёт света.":
+        "Read settings from the printer. You may need to recompute the projections.",
+    "Открыть STL (Ctrl+O)": "Open STL (Ctrl+O)",
+    "Отменить правку": "Undo",
+    "Вернуть": "Redo",
+    "Отменить изменение модели (Ctrl+Z)": "Undo model edit (Ctrl+Z)",
+    "Вернуть изменение модели (Ctrl+Shift+Z или Ctrl+Y)": "Redo model edit (Ctrl+Shift+Z or Ctrl+Y)",
+    "Сохраняю…": "Saving…",
+    "Сохранить файл для принтера на компьютере": "Save a print file on this computer",
+    "Мотор поддерживает 6–180 °/с. Сейчас {speed} °/с.":
+        "Motor range is 6–180 °/s. Current speed is {speed} °/s.",
+    "Предел {limit} кадр/с. Снизь скорость.": "Limit is {limit} fps. Reduce the speed.",
+    "Для целых оборотов нужно {fps} кадр/с. Проектор выдаёт {hz} Гц.":
+        "Whole turns would take {fps} fps. The projector runs at {hz} Hz.",
+    "Сейчас {fps} кадр/с. Предел 240. Снизь скорость или число кадров.":
+        "Currently {fps} fps. The limit is 240. Reduce the speed or frames per turn.",
+    "Для .spin нужен полный диапазон яркости от 0 до 255.":
+        ".spin requires the full brightness range from 0 to 255.",
+    "На {hz} Гц кадр длится {short} или {long} мс.":
+        "At {hz} Hz, frames last {short} or {long} ms.",
+    "Выбрать {speed} °/с": "Use {speed} °/s",
+    "Получится {fps} кадр/с. Пересчитывать свет не нужно.":
+        "Sets {fps} fps. No need to recalculate light.",
+    "кадр/с": "fps",
+    "Нажми энкодер на принтере.": "Press the knob on the printer.",
+    "Проектор будет показывать кадры разное время.": "Frame duration will vary.",
+    "Отмени заявку на экране принтера.": "Cancel the request on the printer screen.",
+    "Число кадров не совпадает с планом.": "The number of frames does not match the plan.",
+    "В колбе нет места для смолы. Уменьши толщину стенки или увеличь диаметр.":
+        "No room for resin. Reduce the wall thickness or increase the vial diameter.",
+    "До оси {radius} мм при радиусе колбы {limit} мм. Отцентрируй или уменьши деталь.":
+        "The part extends {radius} mm from the axis. Vial radius is {limit} mm. Center or scale the part down.",
+    "Высота {height} мм, доступно {limit} мм. Поверни или уменьши деталь.":
+        "The part is {height} mm tall. Available height is {limit} mm. Rotate or scale the part down.",
+    "Плановое время засветки истекло.": "The planned exposure time has elapsed.",
+    "Экран отключён или изменилось разрешение. Вывод остановлен.":
+        "Projection stopped because the screen disconnected or its resolution changed.",
+    "Не удалось прочитать кадр {index}. Вывод остановлен.": "Could not read frame {index}. Projection stopped.",
+    "Компьютер пропустил кадр. Вывод остановлен. Уменьши скорость.":
+        "Projection stopped after a missed frame. Reduce the speed.",
+    "Время засветки неизвестно. Включить до нажатия Esc?":
+        "Exposure time is unknown. Start projecting until you press Esc?",
+    "Сначала останови вывод или дождись экспорта.": "Stop projection or wait for the export to finish.",
+    "Выбери экран проектора": "Select the projector display",
+    "Экран {screen}, в настройках {canvas}. Выбери разрешение проектора для вывода 1:1.":
+        "Display is {screen}, configured canvas is {canvas}. Select the projector resolution for 1:1 output.",
+    "Нужно {fps} кадров/с, экран поддерживает {hz} Гц. Уменьши скорость.":
+        "The video needs {fps} fps, but the display runs at {hz} Hz. Reduce the speed.",
+    "Параметры кадров изменились. Пересчитай свет.": "Frame settings changed. Recompute light.",
+    "Для файла .spin нужен ffmpeg с кодеком H.264. Установи imageio-ffmpeg.":
+        "A .spin file requires ffmpeg with H.264. Install imageio-ffmpeg.",
+    "Печать уже оценили или на принтере появилась другая запись.":
+        "This print has already been rated or there is a newer entry on the printer.",
+    "Поправка сброшена. Настройки изменились, поэтому доза осталась прежней.":
+        "Correction reset. Settings changed, so the gel dose was left as is.",
+    "Принтер рассчитал {turns} об. за {time} с при {rpm} об/мин.":
+        "Printer plan: {turns} turns in {time} s at {rpm} rpm.",
+    "Отклонение от заданной дозы {error} %.": "Deviation from the requested dose {error}%.",
+    "По расчёту меньше трёх оборотов. Ошибки синхронизации могут стать заметнее.":
+        "The plan calls for fewer than three turns. Timing errors may be more noticeable.",
+    "По оценке, один только чёрный фон даёт больше 20 % пороговой дозы.":
+        "The black background alone may contribute over 20% of the threshold dose.",
+    "Выбранная экспозиция выходит за расчётный допуск. Проверь карту дозы.":
+        "The exposure is outside the calculated range. Check the dose map.",
+    "Вернуть экспозицию 100 %": "Reset exposure to 100%",
+    "Время засветки ×{factor}. Чем дольше засветка, тем больше света даёт чёрный фон.":
+        "Exposure time ×{factor}. Longer exposures accumulate more light from the black background.",
+    "Поправка принтера ×{factor}.": "Printer correction ×{factor}.",
+    "Доза не рассчитана. Принтер взял число оборотов из настроек.":
+        "No target dose. The printer used its default turn count.",
+    "На принтере другая ширина колбы. Обнови профиль и пересчитай свет.":
+        "The vial width changed. Reload the printer profile and recalculate the projections.",
+    "Файл рассчитан для другого принтера. Проверь подключение и профиль.":
+        "This file is for a different printer. Check the connection and profile.",
+    "Проектор пропустит кадры. Снизь скорость до {rpm} об/мин или ниже.":
+        "The projector will skip frames. Reduce the speed to {rpm} rpm or less.",
+    "Принтер поддерживает скорость от 1 до 30 об/мин.": "The printer supports 1 to 30 rpm.",
+    "Принтер, модель или настройки изменились. Проверь их и отправь файл снова.":
+        "The printer, model or settings changed. Review them and send the file again.",
+    "Принтер печатает или ждёт подтверждения. Проверь его экран.":
+        "The printer is printing or waiting for confirmation. Check its screen.",
+    "Размер видео не совпадает с разрешением проектора. Обнови профиль принтера.":
+        "The video size differs from the projector resolution. Reload the printer profile.",
+    "Проверяю план печати…": "Checking the print plan…",
+    "План печати недоступен.": "Could not read the print plan.",
+    "Отклонение больше допуска ±{limit} %.": "The dose is outside the ±{limit}% tolerance.",
+    "Запросить подтверждение на принтере?": "Request confirmation on the printer?",
+    "Проверь экспозицию": "Review exposure",
+    "Файл загружен. Печать не запрошена.": "File uploaded. No print requested.",
+    "Отправляю…": "Sending…",
+    "Отменить": "Cancel", "Отменить заявку": "Cancel print request",
+    "Отменить заявку?": "Cancel the print request?",
+    "Остановить печать": "Stop print",
+    "Запрос исчезнет с экрана принтера.": "This will dismiss the request on the printer.",
     "Разгон": "Spin-up", "Прогрев проектора": "Projector warm-up", "Пауза до света": "Pause before the light",
     "Подготовка": "Getting ready", "разгон, прогрев, пауза до света": "spin-up, warm-up, pause before the light",
     "оборот": "turn", "из": "of", "осталось": "left",
@@ -680,10 +810,10 @@ _EN.update({
         "the .spin goes to the printer, its screen asks \"Print?\"",
     "Готовлю файл и отправляю на принтер…": "Preparing the file and sending it to the printer…",
     "Принтер не назвал загруженный файл.": "The printer did not name the uploaded file.",
+    "Принтер не подтвердил имя файла. Печать не запрошена.":
+        "The printer did not confirm the filename. No print request was sent.",
     "Принтер не принял печать:": "The printer refused the print:",
     "Принтер уже печатает отправленную деталь.": "The printer is already printing the part sent.",
-    "Подтверди печать на экране принтера: джойстик вправо.":
-        "Confirm on the printer's screen: push the joystick right.",
     "Принтер готовится: разгон, прогрев, пауза до света…": "The printer gets ready: spin-up, warm-up, dark pause…",
     "оборот": "turn", "из": "of", "осталось": "left",
     "Печать отменена на экране принтера.": "Print cancelled on the printer's screen.",
@@ -749,8 +879,14 @@ _EN.update({
     "нужны данные смолы": "needs the resin data",
     "на оборот": "per turn", "оборота": "turns", "экспозиция": "exposure", "яркость": "brightness",
     "Размер и положение": "Size and position", "Что печатать": "What to print",
+    "Зона света": "Light field",
+    "повернуть и центрировать": "rotate and centre",
+    "переместить в центр": "move to centre",
+    "В центре деталь поместится в зону Ø {d} мм без изменения размера.":
+        "The part will fit in the central Ø {d} mm field at its current scale.",
     "Размер": "Size", "Поворот": "Turn", "Размер, мм": "Size, mm",
-    "ширина × глубина × высота": "width × depth × height", "Под колбу": "For the vial",
+    "Ширина × глубина × высота до поворота": "Width × depth × height before rotation",
+    "Под колбу": "For the vial",
     "100 % — как в файле": "100 % is the size in the file",
     "Вокруг X": "About X", "Вокруг Y": "About Y", "Вокруг Z": "About Z",
     "Самое низкое положение": "The lowest way to lie", "положить плашмя": "lay it flat",

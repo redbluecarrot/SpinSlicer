@@ -31,6 +31,9 @@ class Transform:
     rotation_deg: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64))
     translation: np.ndarray = field(default_factory=lambda: np.zeros(3, dtype=np.float64))
 
+    def copy(self) -> Transform:
+        return Transform(self.scale.copy(), self.rotation_deg.copy(), self.translation.copy())
+
     def reset(self) -> None:
         self.scale = np.ones(3, dtype=np.float64)
         self.rotation_deg = np.zeros(3, dtype=np.float64)
@@ -48,6 +51,16 @@ class Transform:
         return t @ r @ s
 
 
+@dataclass(frozen=True)
+class WorldBounds:
+    """Dimensions and cylindrical limits in the vial's coordinates, in millimetres."""
+
+    size: tuple[float, float, float]
+    radius: float
+    bottom: float
+    top: float
+
+
 class ModelNode:
     """Обёртка над одной загруженной моделью в сцене."""
 
@@ -55,6 +68,40 @@ class ModelNode:
         self.original_mesh = mesh
         self.source_path = source_path
         self.transform = Transform()
+        self._bounds_cache: tuple[bytes, WorldBounds] | None = None
+        self._poses = [self.transform.copy()]
+        self._pose_index = 0
+
+    @property
+    def can_undo(self) -> bool:
+        return self._pose_index > 0
+
+    @property
+    def can_redo(self) -> bool:
+        return self._pose_index < len(self._poses) - 1
+
+    def record_transform(self) -> None:
+        """One snapshot per committed edit or released gizmo. Never copy the mesh."""
+        if np.allclose(self._poses[self._pose_index].matrix(), self.matrix(), atol=1e-8, rtol=0):
+            return
+        del self._poses[self._pose_index + 1:]
+        self._poses.append(self.transform.copy())
+        self._poses = self._poses[-101:]  # current state plus up to 100 undos
+        self._pose_index = len(self._poses) - 1
+
+    def undo(self) -> bool:
+        if not self.can_undo:
+            return False
+        self._pose_index -= 1
+        self.transform = self._poses[self._pose_index].copy()
+        return True
+
+    def redo(self) -> bool:
+        if not self.can_redo:
+            return False
+        self._pose_index += 1
+        self.transform = self._poses[self._pose_index].copy()
+        return True
 
     # --- геометрия -------------------------------------------------------
     @property
@@ -75,7 +122,56 @@ class ModelNode:
         return self.transform.matrix()
 
     def current_size_mm(self) -> np.ndarray:
+        """Local dimensions for the individual scale controls."""
         return self.base_extents * self.transform.scale
+
+    def light_alignment(self, radius: float, height: float) -> Transform | None:
+        """A conservative placement inside the estimated full-light cylinder.
+
+        Try centering before turning a local axis upright. Checking the eight
+        corners is sufficient to prove a fit and cheap while the gizmo moves.
+        No result means there is no simple suggestion, not that the STL cannot fit.
+        """
+        current = self.world_bounds()
+        if radius <= 0 or height <= 0:
+            return None
+        if current.radius <= radius and max(abs(current.bottom), abs(current.top)) <= height / 2:
+            return None
+        limits = np.asarray(self.original_mesh.bounds, dtype=np.float64)
+        corners = trimesh.bounds.corners(limits)
+        centre = limits.mean(axis=0)
+        rx, ry, yaw = self.transform.rotation_deg
+        for angles in ((rx, ry, yaw), (0, 0, yaw), (90, 0, yaw), (0, 90, yaw)):
+            pose = self.transform.copy()
+            pose.rotation_deg[:] = angles
+            linear = pose.matrix()[:3, :3]
+            pose.translation = -(linear @ centre)
+            box = (corners - centre) @ linear.T
+            if (np.max(np.abs(box[:, 2])) <= height / 2 + 1e-8
+                    and np.max(np.hypot(box[:, 0], box[:, 1])) <= radius + 1e-8):
+                return pose
+        return None
+
+    def world_bounds(self) -> WorldBounds:
+        """Check every vertex once per pose. Mesh data is immutable after import."""
+        matrix = self.matrix()
+        key = matrix.tobytes()
+        if self._bounds_cache is not None and key == self._bounds_cache[0]:
+            return self._bounds_cache[1]
+        vertices = np.asarray(self.original_mesh.vertices, dtype=np.float64)
+        low, high = np.full(3, np.inf), np.full(3, -np.inf)
+        radius = 0.0
+        # A dense STL may have millions of vertices. Avoid another whole-mesh copy.
+        for start in range(0, len(vertices), 65536):
+            world = vertices[start:start + 65536] @ matrix[:3, :3].T
+            world += matrix[:3, 3]
+            low = np.minimum(low, world.min(axis=0))
+            high = np.maximum(high, world.max(axis=0))
+            radius = max(radius, float(np.hypot(world[:, 0], world[:, 1]).max()))
+        x, y, z = high - low
+        result = WorldBounds((float(x), float(y), float(z)), radius, float(low[2]), float(high[2]))
+        self._bounds_cache = key, result
+        return result
 
     def set_size_mm(self, x: float | None = None, y: float | None = None,
                      z: float | None = None, uniform: bool = False) -> None:

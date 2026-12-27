@@ -526,7 +526,8 @@ class Segmented(QFrame):
         btn = self._group.button(current)
         if btn is not None:
             btn.setChecked(True)
-        self._group.idClicked.connect(self._on_clicked)
+        # A second click on the selected quality must not invalidate a finished slice.
+        self._group.idToggled.connect(lambda index, on: self._on_clicked(index) if on else None)
 
     def _on_clicked(self, index: int) -> None:
         self.changed.emit(index)
@@ -541,7 +542,6 @@ class Segmented(QFrame):
         b = self._group.button(int(index))
         if b is not None and not b.isChecked():
             b.setChecked(True)
-            self._on_clicked(int(index))   # programmatic changes notify like clicks
 
     def currentData(self) -> Any:  # noqa: N802
         return self._data[self.currentIndex()]

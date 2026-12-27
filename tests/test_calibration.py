@@ -53,7 +53,7 @@ def test_measured_ladder_confirms_only_its_exposure_profile(tmp_path, monkeypatc
     from spinslicer.calibration_dialog import SETTINGS_KEY, CalibrationDialog
     from spinslicer.ui_panels import ProcessSettingsPanel
     settings = QSettings(str(tmp_path / "profile.ini"), QSettings.Format.IniFormat)
-    monkeypatch.setattr("spinslicer.ui_panels.QSettings", lambda *args: settings)
+    monkeypatch.setattr("spinslicer.ui_panels.app_settings", lambda: settings)
     app = QApplication.instance() or QApplication([])
     panel = ProcessSettingsPanel()
     panel.show_page("setup")

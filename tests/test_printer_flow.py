@@ -15,6 +15,7 @@ class _Pi(BaseHTTPRequestHandler):
     posts: list[tuple[str, dict]] = []
     state: dict = {}
     screen = True
+    plan: dict = {}
 
     def log_message(self, *_args):
         pass
@@ -36,13 +37,19 @@ class _Pi(BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or 0)
         body = json.loads(self.rfile.read(n) or b"{}")
         self.posts.append((self.path, body))
+        if self.path == "/api/plan":
+            return self._json(self.plan)
         if self.path == "/api/print":
             if not self.screen:
                 return self._json({"ok": False, "error": "экран принтера не подключён", "request": None}, 409)
             if body.get("id") == "lib/missing.spin":
                 return self._json({"ok": False, "error": "no such video", "request": None})
-            return self._json({"ok": True, "error": None,
-                               "request": {"state": "waiting_confirm", "id": body["id"], "name": "part.spin"}})
+            request = {"state": "waiting_confirm", "id": body["id"], "name": "part.spin"}
+            _Pi.state = {"state": "idle", "request": request}
+            return self._json({"ok": True, "error": None, "request": request})
+        if self.path == "/api/request/cancel":
+            _Pi.state = {"state": "idle", "request": {"id": "lib/part.spin", "state": "cancelled"}}
+            return self._json({"ok": True})
         if self.path == "/api/result":
             return self._json({"ok": True, "factor_pct": 6.0})
         if self.path in ("/api/stop", "/api/printer", "/api/calibration", "/api/settings"):
@@ -53,6 +60,8 @@ class _Pi(BaseHTTPRequestHandler):
 @pytest.fixture
 def pi():
     _Pi.posts, _Pi.state, _Pi.screen = [], {}, True
+    _Pi.plan = {"revs": 5, "rpm": 4 * 5 / 5.35, "time_s": 80.25, "dose_dev_pct": 0.0,
+                "tolerance_pct": 5.0, "max_rpm": 10, "cadence_ok": False, "plan_revs": 5.35}
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Pi)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
@@ -180,8 +189,7 @@ def _join_printer_calls():
     yield
     from PyQt6.QtWidgets import QApplication
     for _window, _panel, _tab, ctl in _KEEP:
-        for worker in list(ctl._calls):
-            worker.wait(10000)
+        ctl.shutdown()
     if _APP:
         _APP[0].processEvents()
     for window, panel, _tab, _ctl in _KEEP:
@@ -262,15 +270,20 @@ def test_print_from_the_slicer_follows_the_printer(pi, monkeypatch):
     assert panel.print_button.isEnabled() and not panel.r_printer_write.isHidden()
     assert "Bench" in panel.printer_state.text() and "0.8.2" in panel.printer_state.text()
 
-    _Pi.state = {"state": "idle", "request": {"state": "waiting_confirm"}}
+    _Pi.state = {"state": "idle"}
     ctl.print_now()
+    ctl.print_now()  # a double click must not start another export
     assert _wait(lambda: ("/api/print", {"id": "lib/part.spin", "confirm": True}) in _Pi.posts)
     assert _wait(lambda: ctl._printing is not None)
+    assert len(tab.exports) == 1
+    assert _Pi.posts[:2] == [("/api/plan", {"id": "lib/part.spin"}),
+                             ("/api/print", {"id": "lib/part.spin", "confirm": True})]
+    assert "80" in panel.printer_plan.text().replace(",", ".")
     # the progress card: the stage, then a bar with turn and time, and its own Stop
     assert _wait(lambda: not panel.prog_card.isHidden())
     assert "подтвержд" in panel.prog_stage.text() or "confirm" in panel.prog_stage.text().lower()
-    _Pi.state = {"state": "print", "request": {"state": "started"},
-                 "job": {"progress": 0.5, "turn": 3, "revs": 6, "left_s": 30}}
+    _Pi.state = {"state": "print", "request": {"state": "started", "id": "lib/part.spin", "job_seq": 1},
+                 "job": {"progress": 0.5, "turn": 3, "revs": 6, "left_s": 30, "seq": 1, "id": "lib/part.spin"}}
     assert _wait(lambda: panel.prog_bar.value() == 500, timeout=4)
     assert "3" in panel.prog_detail.text() and "0:30" in panel.prog_detail.text()
     assert not panel.prog_stop.isHidden()
@@ -279,7 +292,8 @@ def test_print_from_the_slicer_follows_the_printer(pi, monkeypatch):
     assert _wait(lambda: any(p[0] == "/api/stop" for p in _Pi.posts))
     asked = []
     monkeypatch.setattr(PrinterController, "_ask_result", lambda self, printer: asked.append(printer))
-    _Pi.state = {"state": "done", "request": {"state": "started"}}
+    _Pi.state["state"] = "done"
+    _Pi.state["history"] = [{"n": 2, "id": "lib/part.spin", "result": None}]
     assert _wait(lambda: ctl._printing is None, timeout=4)
     assert panel.prog_card.isHidden() and panel.stop_link.isHidden()
     assert asked == [pi]  # "how did it come out?" is asked in the slicer, not only on the printer
@@ -327,6 +341,174 @@ def test_busy_printer_is_not_sent_a_print(pi):
     assert _wait(lambda: "печатает" in panel.notifications.text.text() or "printing" in panel.notifications.text.text())
     assert tab.exports == [] and not any(p[0] == "/api/print" for p in _Pi.posts)
     assert _wait(lambda: not ctl._calls)
+
+
+def _ready_to_send(pi):
+    _, panel, tab, ctl = _controller()
+    panel.show_page("print")
+    ctl._on_profile(pi, {"id": "bench", "features": ["confirm", "job_seq"]})
+    panel.set_results({"frame_exposure_total_s": 0.1}, "frames")
+    _Pi.state = {"state": "idle"}
+    return panel, tab, ctl
+
+
+def test_dont_replace_another_print_waiting_on_the_screen(pi):
+    panel, tab, ctl = _ready_to_send(pi)
+    _Pi.state["request"] = {"state": "waiting_confirm", "id": "lib/other.spin"}
+    ctl.print_now()
+    assert _wait(lambda: not ctl._calls)
+    assert not tab.exports and not _Pi.posts and panel.print_button.isEnabled()
+
+
+@pytest.mark.parametrize("changes", [
+    {"max_rpm": 3.0}, {"vial_mismatch": True}, {"time_s": float("nan")},
+    {"revs": 2.5}, {"rpm": 0}, {"time_s": None}, {"other_printer": True},
+])
+def test_unusable_plan_stops_before_confirmation(pi, changes):
+    panel, tab, ctl = _ready_to_send(pi)
+    _Pi.plan.update(changes)
+    ctl.print_now()
+    assert _wait(lambda: bool(tab.exports) and not ctl._calls)
+    assert _Pi.posts == [("/api/plan", {"id": "lib/part.spin"})]
+    assert panel.print_button.isEnabled() and not ctl._printing
+
+
+def test_refresh_calibration_after_mismatch_does_not_repeat_the_upload(pi, monkeypatch):
+    panel, tab, ctl = _ready_to_send(pi)
+    panel.actionRequested.connect(ctl.handle)
+    _Pi.plan.update(vial_mismatch=True)
+    panel.print_button.click()
+    assert _wait(lambda: len(tab.exports) == 1 and not ctl._calls)
+    assert panel.print_button.text() == "Обновить профиль" and panel.printer_plan.isHidden()
+    monkeypatch.setattr(printer_link, "get_printer_profile",
+                        lambda _address, **_: {"id": "bench", "calibration": {"vial_width_px": 550}})
+    panel.print_button.click()
+    assert _wait(lambda: ctl._connected == pi and panel.output_res.value_int() == 550)
+    assert not panel.is_done() and not panel.output_dir()
+    assert panel.print_button.text() == "Напечатать" and not panel._print_status[0]
+    assert len(tab.exports) == 1 and _Pi.posts == [("/api/plan", {"id": "lib/part.spin"})]
+
+
+@pytest.mark.parametrize("settings", [
+    {"calibrated": True, "vial_px": 600, "offset_px": 0},
+    {"calibrated": True, "vial_px": 720, "offset_px": 12},
+    {"calibrated": False, "vial_px": 400, "offset_px": 0},
+    {"profile": {"irradiance_mw_cm2": 1.5}},
+    {"profile": {"vial_wall_mm": None}},
+    {"profile": {"vial_n": 1.47}},
+])
+def test_changed_printer_optics_block_before_upload(pi, settings):
+    panel, tab, ctl = _ready_to_send(pi)
+    ctl._on_profile(pi, {"id": "bench", "features": ["confirm", "job_seq"],
+                         "projector": {"irradiance_mw_cm2": 4.0}, "vial": {"wall_mm": 1.2},
+                         "calibration": {"vial_width_px": 720, "offset_x_px": 0}})
+    panel.set_results({"frame_exposure_total_s": 0.1}, "frames")
+    _Pi.state["settings"] = settings
+    ctl.print_now()
+    assert _wait(lambda: not ctl._calls)
+    assert not tab.exports and not _Pi.posts
+    assert panel.print_button.text() == "Обновить профиль" and panel._print_status[0]
+    assert panel.output_dir() == "frames"  # local export remains available
+
+
+def test_new_printer_defaults_are_not_calibration_measurements():
+    settings = {"calibrated": False, "vial_px": 400, "offset_px": 0,
+                "profile": {"contrast": None, "irradiance_mw_cm2": 0, "vial_wall_mm": 2}}
+    assert not printer_link.changed_profile_fields({"vial_wall_mm": 2.0}, settings)
+    assert not printer_link.changed_profile_fields({"vial_width_px": 720}, {})  # older firmware
+
+
+def test_dose_outside_tolerance_warns_before_requesting_a_print(pi, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+    panel, tab, ctl = _ready_to_send(pi)
+    _Pi.plan.update(revs=1, time_s=15, rpm=4, dose_dev_pct=-28.57, tolerance_pct=5.0, plan_revs=1.4)
+    seen = []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: seen.append(a[2]) or QMessageBox.StandardButton.No)
+    ctl.print_now()
+    assert _wait(lambda: bool(seen))
+    assert "28.6" in seen[0].replace(",", ".") and "15" in seen[0]
+    assert [path for path, _ in _Pi.posts] == ["/api/plan"]
+    assert panel.print_button.isEnabled()
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    ctl.print_now()
+    assert _wait(lambda: ctl._printing == pi)
+    ctl.stop()
+    assert _wait(lambda: ctl._printing is None)
+    assert _Pi.posts[-1][0] == "/api/request/cancel"
+
+
+def test_a_replaced_request_stops_monitoring_the_previous_file(pi):
+    panel, tab, ctl = _ready_to_send(pi)
+    ctl.print_now()
+    assert _wait(lambda: ctl._printing == pi)
+    _Pi.state = {"state": "idle", "request": {"state": "waiting_confirm", "id": "lib/other.spin"}}
+    ctl._poll_state()
+    assert _wait(lambda: ctl._printing is None)
+    assert panel.prog_card.isHidden()
+
+
+def test_changes_during_preparation_do_not_send_a_stale_request(pi, monkeypatch):
+    panel, tab, ctl = _ready_to_send(pi)
+    ctl.print_now()
+    panel.speed.setValue(19)
+    assert _wait(lambda: not ctl._calls)
+    assert not tab.exports and not _Pi.posts and panel.print_button.isEnabled()
+
+
+def test_disconnect_ignores_a_delayed_profile(pi, monkeypatch):
+    _, panel, _, ctl = _controller()
+    before = panel.diameter.value()
+    monkeypatch.setattr(printer_link, "get_printer_profile",
+                        lambda *_, **kw: {"id": "old", "vial": {"diameter_mm": before + 1}})
+    ctl.connect_printer(pi)
+    worker = ctl._profile
+    ctl.disconnect_printer()
+    assert worker.wait(2000)
+    _qt().processEvents()
+    assert ctl._connected is None and panel.diameter.value() == before
+
+
+@pytest.mark.parametrize("changes", [
+    {"version": "0.7.9"}, {"settings": {"printer_id": "elsewhere"}},
+    {"settings": {"profile": {"irradiance_mw_cm2": 3.8}}},
+    {"hdmi": False}, {"esp": False}, {"fit": "web"},
+])
+def test_printer_checked_again_after_upload(pi, changes, monkeypatch):
+    panel, tab, ctl = _ready_to_send(pi)
+    export = tab.export_spin
+
+    def wrapped(*args, **kwargs):
+        _Pi.state.update(changes)
+        return export(*args, **kwargs)
+
+    monkeypatch.setattr(tab, "export_spin", wrapped)
+    ctl.print_now()
+    assert _wait(lambda: not ctl._calls)
+    assert len(tab.exports) == 1 and not any(p == "/api/print" for p, _ in _Pi.posts)
+    assert panel.print_button.isEnabled()
+
+
+def test_stop_does_not_cancel_someone_elses_request(pi, monkeypatch):
+    from PyQt6.QtWidgets import QMessageBox
+    panel, _, ctl = _ready_to_send(pi)
+    ctl.print_now()
+    assert _wait(lambda: ctl._printing == pi)
+    _Pi.state = {"state": "idle", "request": {"state": "waiting_confirm", "id": "lib/another.spin"}}
+    monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
+    ctl.stop()
+    assert _wait(lambda: not ctl._calls)
+    assert panel.prog_card.isHidden()
+    assert not any(p in ("/api/request/cancel", "/api/stop") for p, _ in _Pi.posts)
+
+
+def test_missing_request_after_restart_does_not_report_success(pi, monkeypatch):
+    _, _, ctl = _ready_to_send(pi)
+    asked = []
+    monkeypatch.setattr(ctl, "_ask_result", lambda *_: asked.append(True))
+    ctl.print_now()
+    assert _wait(lambda: ctl._printing == pi)
+    ctl._show_state({"state": "done", "history": [{"n": 3, "id": "lib/part.spin"}]})
+    assert ctl._printing is None and not asked
 
 
 def test_profile_marks_only_what_changed(pi):
@@ -441,3 +623,72 @@ def test_dose_suggestion():
 def test_applying_resets_the_printers_correction(pi):
     printer_link.reset_resin_factor(pi, "r-1")
     assert ("/api/settings", {"resin_factor": {"resin_id": "r-1", "value": 1.0}}) in _Pi.posts
+
+
+def _rated_print(rid):
+    return {"n": 3, "id": "lib/part.spin", "result": "ok", "factor": 1.2, "resin_factor": 1.1,
+            "resin_id": rid, "resin": {"gel_dose_mj_cm3": 12.0}}
+
+
+def test_suggested_dose_keeps_general_factor_and_uses_the_run_time():
+    item = _rated_print("r")
+    history = {"factor": 1.2, "prints": [item]}
+    dose, count = printer_link.dose_suggestion(history, "r", 12)
+    assert count == 1 and dose == pytest.approx(13.2)  # 12 × 1.1, the printer still applies 1.2
+    item.update(time_s=105, plan={"print_time_s": 100, "exposure_factor": 1.5, "brightness": 0.6})
+    dose, _ = printer_link.dose_suggestion(history, "r", 12)
+    assert dose == pytest.approx(12 * 1.05 * 1.5 / 1.2)
+    assert printer_link.dose_suggestion(history, "r", dose)[0] == pytest.approx(dose)
+
+
+def test_history_without_reliable_gel_dose_or_crossed_bounds_is_ignored():
+    item = _rated_print("r")
+    for d in ({"resin": {}}, {"factor": -1}, {"time_s": 0, "plan": {"print_time_s": 1}}):
+        assert printer_link.dose_suggestion({"prints": [dict(item, **d)]}, "r", 12) is None
+    assert printer_link.dose_suggestion({"prints": [dict(item, result="under"),
+                                                   dict(item, result="over", resin_factor=0.9)]}, "r", 12) is None
+
+
+@pytest.mark.parametrize("outcome", ["failed", "changed", "ok"])
+def test_dose_changes_only_after_the_right_printer_resets(pi, monkeypatch, outcome):
+    _, panel, _, ctl = _controller()
+    panel.gel_dose.setValue(12.0)
+    rid, _ = ctl._resin_now()
+    history = {"factor": 1.2, "prints": [_rated_print(rid)]}
+    monkeypatch.setattr(printer_link, "get_history", lambda *_: history)
+    calls = []
+
+    def reset(printer, resin):
+        calls.append((printer, resin))
+        if outcome == "failed":
+            raise printer_link.PrinterError("busy")
+        return {"ok": True}
+
+    monkeypatch.setattr(printer_link, "reset_resin_factor", reset)
+    ctl._on_profile(pi, {"id": "bench"})
+    assert _wait(lambda: not panel.r_dose_hint.isHidden())
+    ctl.apply_dose()
+    ctl.apply_dose()
+    assert panel.gel_dose.value() == 12.0
+    if outcome == "changed":
+        panel.gel_dose.setValue(19)
+    assert _wait(lambda: not ctl._calls)
+    assert calls == [(pi, rid)]
+    assert panel.gel_dose.value() == {"failed": 12.0, "changed": 19.0, "ok": 13.2}[outcome]
+    if outcome == "failed":
+        assert not panel.r_dose_hint.isHidden()
+    else:
+        assert panel.r_dose_hint.isHidden()
+
+
+def test_result_not_sent_for_an_already_rated_or_newer_print(pi, monkeypatch):
+    item = _rated_print("r")
+    monkeypatch.setattr(printer_link, "get_history", lambda *_: {"prints": [item]})
+    with pytest.raises(printer_link.PrinterError):
+        printer_link.rate_print(pi, "ok", item["id"], 3)
+    item["result"] = None
+    with pytest.raises(printer_link.PrinterError):
+        printer_link.rate_print(pi, "under", item["id"], 2)
+    assert not _Pi.posts
+    printer_link.rate_print(pi, "over", item["id"], 3)
+    assert _Pi.posts == [("/api/result", {"result": "over"})]

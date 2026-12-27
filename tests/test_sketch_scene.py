@@ -71,7 +71,7 @@ def test_panel_settings_reach_the_engine(tmp_path, monkeypatch) -> None:
     settings = QSettings(str(tmp_path / "panel.ini"), QSettings.Format.IniFormat)
     settings.setValue("ui/placement", 1.0)
     settings.setValue("ui/rays", 0.0)
-    monkeypatch.setattr(ui_panels, "QSettings", lambda *_args: settings)
+    monkeypatch.setattr(ui_panels, "app_settings", lambda: settings)
 
     panel = ui_panels.ProcessSettingsPanel()
     assert panel.container_mode_value() == 2

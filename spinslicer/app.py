@@ -20,10 +20,12 @@ if "--self-check" in _sys.argv:
     import faulthandler as _faulthandler
     from pathlib import Path as _Path
 
+    if _sys.argv.index("--self-check") + 1 >= len(_sys.argv):
+        raise SystemExit("Usage: spinslicer --self-check OUTPUT_DIRECTORY")
     _report_dir = _Path(_sys.argv[_sys.argv.index("--self-check") + 1])
     _report_dir.mkdir(parents=True, exist_ok=True)
     _hang_file = open(_report_dir / "hang-traceback.txt", "w", encoding="utf-8")
-    _faulthandler.dump_traceback_later(60, exit=True, file=_hang_file)
+    _faulthandler.dump_traceback_later(120, exit=True, file=_hang_file)
 
 import os
 import sys
@@ -52,12 +54,12 @@ if sys.platform.startswith("linux"):
         except Exception:
             pass
 
-from spinslicer.qt_runtime import configure_qt_dll_search_path
+from spinslicer.qt_runtime import configure_qt_dll_search_path, resource_path
 
 configure_qt_dll_search_path()
 
-from PyQt6.QtCore import QSettings, Qt, QTimer, QUrl  # noqa: E402
-from PyQt6.QtGui import QDesktopServices, QIcon  # noqa: E402
+from PyQt6.QtCore import QByteArray, Qt, QTimer, QUrl  # noqa: E402
+from PyQt6.QtGui import QDesktopServices, QIcon, QKeySequence, QShortcut  # noqa: E402
 from PyQt6.QtWidgets import (  # noqa: E402
     QApplication,
     QButtonGroup,
@@ -68,6 +70,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
     QPlainTextEdit,
     QProgressBar,
     QPushButton,
+    QSizePolicy,
     QSplitter,
     QStackedWidget,
     QStatusBar,
@@ -75,7 +78,7 @@ from PyQt6.QtWidgets import (  # noqa: E402
     QWidget,
 )
 
-from spinslicer.constants import APP_ORG, APP_TITLE  # noqa: E402
+from spinslicer.constants import APP_TITLE  # noqa: E402
 from spinslicer.i18n import (  # noqa: E402
     LANGUAGES,
     apply_translations,
@@ -86,6 +89,7 @@ from spinslicer.i18n import (  # noqa: E402
 )
 from spinslicer.job_controller import JobController  # noqa: E402
 from spinslicer.pixel_game import silhouette_from_mesh  # noqa: E402
+from spinslicer.preferences import app_settings, integer_setting, isolated_settings  # noqa: E402
 from spinslicer.printer_controller import PrinterController  # noqa: E402
 from spinslicer.slicer_tab import SlicerTab  # noqa: E402
 from spinslicer.theme import apply_theme  # noqa: E402
@@ -100,15 +104,6 @@ from spinslicer.ui_kit import (  # noqa: E402
 from spinslicer.ui_panels import ProcessSettingsPanel  # noqa: E402
 from spinslicer.update_controller import UpdateController  # noqa: E402
 from spinslicer.video_tab import ProjectorTab  # noqa: E402
-
-
-def resource_path(relative_path: str) -> str:
-    """Resolve a bundled resource both from source and a PyInstaller build."""
-
-    bundle_root = getattr(sys, "_MEIPASS", None)
-    root = Path(bundle_root) if isinstance(bundle_root, str) else Path(__file__).resolve().parent.parent
-    return str(root / relative_path)
-
 
 APP_ICON_PATH = resource_path("assets/spinslicer.svg")
 # Windows draws the window and taskbar icon from the raster .ico: the SVG needs a Qt
@@ -157,8 +152,9 @@ class CALSlicerMainWindow(QMainWindow):
         self.setWindowTitle(APP_TITLE)
         self.setWindowIcon(QIcon(APP_WINDOW_ICON_PATH))
         self.setAcceptDrops(True)
-        self._settings = QSettings(APP_ORG, APP_TITLE)
+        self._settings = app_settings()
         self._job_controller = JobController()
+        self._closing = False
         self._scene_timer = QTimer(self)
         self._scene_timer.setSingleShot(True)
         self._scene_timer.setInterval(60)
@@ -305,6 +301,7 @@ class CALSlicerMainWindow(QMainWindow):
         self._log_panel = QPlainTextEdit()
         self._log_panel.setObjectName("logPanel")
         self._log_panel.setReadOnly(True)
+        self._log_panel.setMaximumBlockCount(2000)
         self._log_panel.setMinimumHeight(60)
         # The journal is a drawer inside the left column: opening it takes space
         # from the scene and never makes the window taller than the screen.
@@ -342,7 +339,7 @@ class CALSlicerMainWindow(QMainWindow):
         self._body_split.addWidget(self.settings_tab)
         self._body_split.setStretchFactor(0, 1)
         self._body_split.setStretchFactor(1, 0)
-        width = int(self._settings.value("ui/panel_width", 410) or 410)
+        width = integer_setting(self._settings, "ui/panel_width", 410)
         self._body_split.setSizes([1200, max(360, min(width, 760))])
         self._body_split.splitterMoved.connect(
             lambda _pos, _i: self._settings.setValue("ui/panel_width", self.settings_tab.width()))
@@ -360,6 +357,8 @@ class CALSlicerMainWindow(QMainWindow):
         bar.setSizeGripEnabled(False)
         self.setStatusBar(bar)
         self._status_label = QLabel(tr("Готово к работе."))
+        self._status_label.setTextFormat(Qt.TextFormat.PlainText)
+        self._status_label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         bar.addWidget(self._status_label, 1)
         self._progress_bar = QProgressBar()
         self._progress_bar.setRange(0, 1000)
@@ -378,6 +377,8 @@ class CALSlicerMainWindow(QMainWindow):
 
         panel = self.settings_tab
         panel.actionRequested.connect(self._on_panel_action)
+        panel.resultsInvalidated.connect(self._clear_output)
+        panel.printStatusChanged.connect(self._on_print_status)
         self.printer = PrinterController(self, panel, self.projector_tab, panel.output_dir,
                                          lambda: self.slicer_tab._model_node, self._log)
         self.updates = UpdateController(
@@ -386,7 +387,7 @@ class CALSlicerMainWindow(QMainWindow):
             log=self._log, progress=self._set_progress)
         status_bar = self.statusBar()
         if status_bar is not None:
-            status_bar.insertPermanentWidget(0, self.updates.status_button)
+            status_bar.insertPermanentWidget(1, self.updates.status_button)
         panel.sceneChanged.connect(self._scene_timer.start)
         panel.canvasChanged.connect(self._apply_canvas)
         panel.settingsChanged.connect(self._refresh_chips)
@@ -417,11 +418,40 @@ class CALSlicerMainWindow(QMainWindow):
         panel.attach_dose_card(self.projector_tab.dose)
         self.projector_tab.projectionTick.connect(panel.set_projecting)
         self.projector_tab.projectionFinished.connect(self._on_projection_finished)
+        self.projector_tab.exportingChanged.connect(panel.set_exporting)
+        panel.brightness.valueChanged.connect(self._apply_output_light)
+        panel.projector_gamma.valueChanged.connect(self._apply_output_light)
+        self._apply_output_light()
 
         self.theme_toggle.toggled.connect(self._on_theme)
         # Settings → Интерфейс → Тема is the same switch as the sun / moon in the header
         panel.themeChanged.connect(self.theme_toggle.setChecked)
         self.log_toggle.clicked.connect(self._toggle_log)
+        for key, command in (("Ctrl+O", "load"), ("Ctrl+S", "spin_export"), ("Ctrl+Z", "undo_transform"),
+                             ("Ctrl+Shift+Z", "redo_transform"), ("Ctrl+Y", "redo_transform"),
+                             ("Home", "reset_camera"), ("Esc", "stop_projector")):
+            shortcut = QShortcut(QKeySequence(key), self)
+            shortcut.setAutoRepeat(False)
+            shortcut.activated.connect(lambda action=command: self._shortcut(action))
+
+    def _shortcut(self, action: str) -> None:
+        """Window shortcuts leave field editing to Qt's native ShortcutOverride handling."""
+        panel = self.settings_tab
+        if action == "stop_projector":
+            self.projector_tab.stop_projector()
+        elif self.projector_tab.is_projecting():
+            return
+        elif action == "load":
+            if self.slicer_tab.load_btn.isEnabled() and self.slicer_tab._on_load_clicked():
+                self._select_page("model")
+        elif action == "spin_export":
+            if panel.output_dir() and panel.print_button.isEnabled() and not self.projector_tab.busy():
+                self._on_panel_action("spin_export")
+        elif panel.current_page() == "model":
+            if action == "reset_camera":
+                self.slicer_tab.viewport.reset_camera()
+            else:
+                self._on_panel_action(action)
 
     # =======================================================================
     # Navigation and state
@@ -437,7 +467,7 @@ class CALSlicerMainWindow(QMainWindow):
         self.view_tabs.setCurrentWidget(self._projector_wrap if on_print else self.slicer_tab)
         if on_print:
             out_dir = self.settings_tab.output_dir()
-            if out_dir and self._frames_assembled_for != out_dir:
+            if out_dir and (self._frames_assembled_for != out_dir or not self.projector_tab.has_frames()):
                 self._frames_assembled_for = out_dir
                 self.projector_tab._on_assemble_clicked()
 
@@ -456,6 +486,8 @@ class CALSlicerMainWindow(QMainWindow):
             self.slicer_tab._on_center()
         elif action == "autofit":
             self.slicer_tab._on_autofit()
+        elif action == "align_light":
+            self.slicer_tab.align_to_light()
         elif action.startswith("rot:"):
             _, axis, degrees = action.split(":")
             self.slicer_tab.rotate_by(int(axis), float(degrees))
@@ -465,6 +497,10 @@ class CALSlicerMainWindow(QMainWindow):
             self.slicer_tab.place_z(action.split(":", 1)[1])
         elif action == "reset_transform":
             self.slicer_tab._on_reset_transform()
+        elif action == "undo_transform":
+            self.slicer_tab.undo_transform()
+        elif action == "redo_transform":
+            self.slicer_tab.redo_transform()
         elif action == "export":
             self._apply_output_light()
             self.projector_tab._on_save_clicked()
@@ -482,7 +518,7 @@ class CALSlicerMainWindow(QMainWindow):
         elif action == "stop_projector":
             self.projector_tab.stop_projector()
         elif action == "pattern":
-            self.projector_tab.show_on_projector(pattern=True)
+            self.projector_tab.show_on_projector(pattern=True, alignment=self.settings_tab.alignment_geometry())
         elif action == "open_frames":
             out_dir = self.settings_tab.output_dir()
             if out_dir:
@@ -492,12 +528,12 @@ class CALSlicerMainWindow(QMainWindow):
         panel = self.settings_tab
         self.projector_tab.set_output_light(panel.brightness_factor(), panel.projector_gamma.value())
 
-    def _on_projection_finished(self, completed: bool) -> None:
+    def _on_projection_finished(self, _completed: bool) -> None:
         self.settings_tab.set_projecting(None)
-        if completed:
-            self._log(tr("Засветка завершена: доза набрана."))
 
     def _apply_scene(self) -> None:
+        if self._closing:
+            return
         viewport = self.slicer_tab.viewport
         viewport.update_scene(self.settings_tab.scene_params())
         viewport.set_scene_frames(self.settings_tab.frames.value_int())
@@ -524,6 +560,8 @@ class CALSlicerMainWindow(QMainWindow):
 
     def _on_running(self, running: bool) -> None:
         self.settings_tab.set_running(running)
+        if not running and self.settings_tab.is_done() and self.settings_tab.current_page() == "print":
+            self._select_page("print")
         self._show_status_progress()
         self.slicer_tab.viewport.set_scene_activity("computing" if running else
                                                     ("done" if self.settings_tab.is_done() else "idle"))
@@ -596,6 +634,7 @@ class CALSlicerMainWindow(QMainWindow):
         apply_translations(self)
         # Texts composed from live values are rebuilt by their owners.
         self.settings_tab.refresh_language()
+        self.slicer_tab.refresh_model_state()
         self.updates.refresh_language()
         args = getattr(self, "_model_info_args", None)
         if args is not None:
@@ -614,6 +653,11 @@ class CALSlicerMainWindow(QMainWindow):
 
     def _on_output_generated(self, out_dir: str) -> None:
         self._frames_assembled_for = ""
+
+    def _clear_output(self) -> None:
+        self._frames_assembled_for = ""
+        self.projector_tab.set_output_dir("")
+        self._refresh_nav()
 
     # --- drag & drop an STL anywhere on the window ------------------------------------
     @staticmethod
@@ -639,6 +683,12 @@ class CALSlicerMainWindow(QMainWindow):
     # =======================================================================
     # Статус / лог (общие для всех вкладок)
     # =======================================================================
+    def _on_print_status(self, message: str) -> None:
+        if self.settings_tab.current_page() == "print":
+            self._progress_bar.setValue(1000)
+            self._progress_bar.hide()
+            self._status_label.setText(message)
+
     def _set_progress(self, frac: float, message: str) -> None:
         self._progress_bar.setValue(int(max(0.0, min(1.0, frac)) * 1000))
         self._show_status_progress()
@@ -656,10 +706,27 @@ class CALSlicerMainWindow(QMainWindow):
             text = "\n".join(tr(line) for line in message.splitlines())
         self._log_panel.appendPlainText(f"[{stamp}] {text}")
 
+    def restore_window(self) -> None:
+        # Qt also moves a saved window back on screen if its monitor is gone.
+        geometry = self._settings.value("ui/window_geometry")
+        if isinstance(geometry, QByteArray) and self.restoreGeometry(geometry):
+            return
+        screen = self.screen()
+        if screen is None:
+            return
+        available = screen.availableGeometry()
+        self.resize(min(1680, round(available.width() * 0.96)),
+                    min(980, round(available.height() * 0.92)))
+
     def closeEvent(self, event) -> None:  # noqa: N802 (имя метода задано Qt)
         self.projector_tab.stop_projector()
-        if self._job_controller.shutdown():
-            self.slicer_tab.viewport.shutdown()
+        if self._job_controller.shutdown() and self.printer.shutdown():
+            self._closing = True
+            self._scene_timer.stop()
+            self.projector_tab.finish_shutdown()
+            self.slicer_tab.finish_shutdown()
+            if self.isVisible():
+                self._settings.setValue("ui/window_geometry", self.saveGeometry())
             event.accept()
         else:
             self._log("Невозможно безопасно закрыть приложение: фоновая задача ещё выполняется.")
@@ -667,6 +734,16 @@ class CALSlicerMainWindow(QMainWindow):
 
 
 def main() -> None:
+    if "--self-check" in sys.argv:
+        from tempfile import TemporaryDirectory
+        with TemporaryDirectory(prefix="spinslicer-check-") as directory:
+            with isolated_settings(Path(directory) / "settings.ini"):
+                _run_gui()
+        return
+    _run_gui()
+
+
+def _run_gui() -> None:
     _set_windows_app_id()
     app = QApplication(sys.argv)
     app.setApplicationName(APP_TITLE)
@@ -674,7 +751,7 @@ def main() -> None:
     app.setDesktopFileName("spinslicer")
     app.setWindowIcon(QIcon(APP_WINDOW_ICON_PATH))
 
-    settings = QSettings(APP_ORG, APP_TITLE)
+    settings = app_settings()
     saved_language = settings.value("language", "ru")
     if isinstance(saved_language, str) and saved_language in LANGUAGES:
         set_language(saved_language)
@@ -688,7 +765,7 @@ def main() -> None:
 
         output = Path(sys.argv[sys.argv.index("--self-check")+1])
         raise SystemExit(check_release(app, window, output))
-    window.resize(1680, 980)
+    window.restore_window()
     window.show()
     window.updates.start_auto()
     sys.exit(app.exec())

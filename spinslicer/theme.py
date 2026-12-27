@@ -14,7 +14,6 @@ titles and tabs, and Onest for everything else.
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import dataclass
 
 from PyQt6.QtGui import QColor, QFont, QFontDatabase, QPalette
@@ -116,8 +115,8 @@ def scene_palette(p: Palette | None = None) -> ScenePalette:
 
 
 def _assets_dir() -> str:
-    base = getattr(sys, "_MEIPASS", os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    return os.path.join(base, "assets", "fonts")
+    from spinslicer.qt_runtime import resource_path
+    return resource_path("assets/fonts")
 
 
 def load_fonts() -> None:
@@ -219,6 +218,7 @@ QPushButton#compactAction {{
 QPushButton#compactAction:hover, QPushButton#compactAction:focus, QPushButton#compactAction:checked {{
     color: {p.text}; border-color: {p.accent};
 }}
+QPushButton#compactAction:disabled {{ color: {p.dim}; border-color: {p.border}; }}
 QToolTip {{
     background-color: {p.surface_alt}; color: {p.text};
     border: 1px solid {p.border}; padding: 6px 9px; border-radius: {RADIUS}px;
@@ -303,6 +303,7 @@ QPushButton#linkButton {{
     font-family: "{FONT_MONO}"; font-size: 12px;
 }}
 QPushButton#linkButton:hover {{ color: {p.accent_hover}; }}
+QPushButton#linkButton:focus {{ color: {p.accent_hover}; text-decoration: underline; }}
 QPushButton#primaryAction, QPushButton#generateButton {{
     background-color: {p.action}; color: {p.on_action}; border: none; border-radius: {RADIUS_LG}px;
     min-height: 44px; font-family: "{FONT_UI}"; font-size: 15px; font-weight: 800;

@@ -11,6 +11,8 @@ projector up.
 """
 from __future__ import annotations
 
+import json
+import math
 import os
 import tempfile
 from typing import Any, Callable, List, Optional
@@ -27,10 +29,12 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QPixmap,
+    QScreen,
 )
 from PyQt6.QtWidgets import (
     QFileDialog,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QMessageBox,
     QPushButton,
@@ -41,13 +45,21 @@ from PyQt6.QtWidgets import (
 )
 
 from spinslicer import theme
+from spinslicer.constants import MAX_GRID_RESOLUTION
+from spinslicer.frame_io import FrameRepository, FrameSetInfo
 from spinslicer.i18n import tr
 from spinslicer.job_controller import JobController
+from spinslicer.preferences import last_directory, remember_directory
 from spinslicer.printer_link import PrinterAddress
 from spinslicer.printer_workers import SpinPackWorker
 from spinslicer.projector_canvas import CanvasGeometry, compose
 from spinslicer.spin_format import SPIN_EXTENSION, PrintJob, mp4_comment, spin_name
-from spinslicer.workers import VideoAssembleWorker, VideoExportWorker, calibration_ramp
+from spinslicer.workers import (
+    VideoAssembleWorker,
+    VideoExportWorker,
+    calibration_ramp,
+    decode_frame,
+)
 
 BASE_FPS = 24.0
 
@@ -55,6 +67,13 @@ BASE_FPS = 24.0
 def _remove(path: str) -> None:
     try:
         os.unlink(path)
+    except OSError:
+        pass
+
+
+def _remove_empty_dir(path: str) -> None:
+    try:
+        os.rmdir(path)
     except OSError:
         pass
 
@@ -184,6 +203,15 @@ class _DoseMap(QWidget):
         painter.end()
 
 
+def _read_layer(path: str) -> np.ndarray:
+    """Validate a saved layer before using it as a 2D image or a boolean mask."""
+    layer = np.lib.format.open_memmap(path, mode="r")
+    if (layer.ndim != 2 or not (0 < layer.shape[0] == layer.shape[1] <= MAX_GRID_RESOLUTION)
+            or layer.dtype.kind not in "fiu" or not np.isfinite(layer).all()):
+        raise ValueError("Invalid dose layer")
+    return np.array(layer, dtype=np.float32, copy=True)
+
+
 class DoseCard(QWidget):
     """Light dose in the middle layer: what cures, what stays liquid — and the exposure.
 
@@ -197,6 +225,8 @@ class DoseCard(QWidget):
         super().__init__(parent)
         self._dose: Optional[np.ndarray] = None
         self._target: Optional[np.ndarray] = None
+        self._black: Optional[np.ndarray] = None
+        self._brightness = 1.0
         self._threshold = 1.0
         self._exposure = 1.0
         self._rmse: Optional[float] = None
@@ -218,6 +248,7 @@ class DoseCard(QWidget):
         self.exposure_label.setWordWrap(True)
         self.exposure_label.setProperty("_spinslicer_skip_text_translation", True)
         self.slider = QSlider(Qt.Orientation.Horizontal)
+        self.slider.setAccessibleName(tr("Экспозиция"))
         self.slider.setRange(70, 130)
         self.slider.setValue(100)
         self.slider.setPageStep(5)
@@ -234,7 +265,15 @@ class DoseCard(QWidget):
             col.addWidget(widget)
         col.addSpacing(4)
         col.addWidget(self.exposure_label)
-        col.addWidget(self.slider)
+        controls = QHBoxLayout()
+        controls.setSpacing(6)
+        controls.addWidget(self.slider, 1)
+        self.reset_exposure = QPushButton("100 %")
+        self.reset_exposure.setObjectName("linkButton")
+        self.reset_exposure.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.reset_exposure.clicked.connect(lambda: self.set_exposure(1.0))
+        controls.addWidget(self.reset_exposure)
+        col.addLayout(controls)
         col.addWidget(self.stats)
         col.addWidget(self.legend)
         col.addStretch(1)
@@ -248,27 +287,48 @@ class DoseCard(QWidget):
     def set_exposure(self, value: float) -> None:
         self.slider.setValue(int(round(max(0.7, min(1.3, float(value))) * 100)))
 
+    def set_brightness(self, value: float) -> None:
+        brightness = max(0.05, min(1.0, float(value)))
+        if self._brightness != brightness:
+            self._brightness = brightness
+            self._render()
+
+    def _display_dose(self) -> np.ndarray:
+        """Approximation before the final dimmed 8-bit rounding, with fixed projector black."""
+        assert self._dose is not None
+        dose = self._dose
+        if self._black is not None and self._brightness < 1:
+            dose = dose + self._black * (1 / self._brightness - 1)
+        return dose * self._exposure
+
     def load(self, out_dir: Optional[str]) -> None:
-        self._dose = self._target = None
+        self._dose = self._target = self._black = None
+        self._threshold = 1.0
         self._rmse = None
         if out_dir:
             try:
-                self._dose = np.load(os.path.join(out_dir, "reconstruction_dose.npy"))
-                self._target = np.load(os.path.join(out_dir, "reconstruction_target.npy"))
-                import json
+                self._dose = _read_layer(os.path.join(out_dir, "reconstruction_dose.npy"))
+                self._target = _read_layer(os.path.join(out_dir, "reconstruction_target.npy"))
+                black_path = os.path.join(out_dir, "reconstruction_black.npy")
+                if os.path.isfile(black_path):
+                    self._black = _read_layer(black_path)
+                if self._dose.shape != self._target.shape or (
+                        self._black is not None and self._black.shape != self._dose.shape):
+                    raise ValueError("Inconsistent dose layers")
                 plan_path = os.path.join(out_dir, "print_plan.json")
-                self._threshold = 1.0
                 if os.path.isfile(plan_path):
                     with open(plan_path, encoding="utf-8") as handle:
                         self._threshold = float(json.load(handle).get("relative_threshold_dose", 0)) or 0.0
+                    if not math.isfinite(self._threshold):
+                        raise ValueError("Invalid dose threshold")
                 if self._threshold <= 0 and self._target is not None and (self._target > 0.5).any():
                     inside = self._dose[self._target > 0.5]
                     self._threshold = float(np.percentile(inside, 5))
                 with open(os.path.join(out_dir, "dose_stats.txt"), encoding="utf-8") as handle:
                     stats = dict(line.split("=", 1) for line in handle.read().splitlines() if "=" in line)
                 self._rmse = float(stats["rmse"]) if "rmse" in stats else None
-            except (OSError, ValueError, KeyError):
-                self._dose = self._target = None
+            except (OSError, ValueError, KeyError, TypeError, AttributeError, EOFError, OverflowError, RecursionError):
+                self._dose = self._target = self._black = None
         self._render()
 
     def _on_exposure(self, value: int) -> None:
@@ -278,16 +338,21 @@ class DoseCard(QWidget):
 
     def _refresh_text(self) -> None:
         pct = round((self._exposure - 1.0) * 100)
+        self.reset_exposure.setVisible(pct != 0)
+        reset = tr("Вернуть экспозицию 100 %")
+        self.reset_exposure.setToolTip(reset)
+        self.reset_exposure.setAccessibleName(reset)
+        self.slider.setAccessibleName(tr("Экспозиция"))
         self.exposure_label.setText(tr(f"экспозиция {'+' if pct > 0 else ''}{pct} %") if pct else tr("экспозиция по плану"))
         if self._dose is None or self._target is None:
             self.stats.setText(tr("появится после расчёта света"))
             return
         part = self._target > 0.5
-        cured = self._dose * self._exposure >= self._threshold
+        cured = self._display_dose() >= self._threshold
         missing = float((part & ~cured).sum()) / max(int(part.sum()), 1)
         extra = float((~part & cured).sum()) / max(int(part.sum()), 1)
         line = tr(f"не досвечено {missing * 100:.1f} % · лишнее {extra * 100:.1f} %".replace(".", ","))
-        if self._rmse is not None:
+        if self._rmse is not None and (self._brightness == 1 or self._black is None):
             line += "\n" + tr(f"ошибка формы дозы {self._rmse:.3f}".replace(".", ","))
         self.stats.setText(line)
 
@@ -296,7 +361,7 @@ class DoseCard(QWidget):
         if self._dose is not None and self._target is not None:
             p = theme.current()
             bg, acc, hi = (np.array(QColor(c).getRgb()[:3], dtype=np.float32) for c in (p.view, p.accent, p.text))
-            ratio = np.clip(self._dose * self._exposure / max(self._threshold, 1e-9), 0.0, 1.6)
+            ratio = np.clip(self._display_dose() / max(self._threshold, 1e-9), 0.0, 1.6)
             low = np.clip(ratio, 0, 1)[..., None]
             rgb = bg * (1 - low * 0.55) + acc * (low * 0.55)
             over = (ratio >= 1.0)[..., None]
@@ -307,7 +372,8 @@ class DoseCard(QWidget):
             yy, xx = np.nonzero(edge)
             dashed = ((yy + xx) // 2) % 2 == 0
             rgb[yy[dashed], xx[dashed]] = np.array(QColor(p.sketch).getRgb()[:3], dtype=np.float32)
-            img8 = np.ascontiguousarray(np.clip(rgb, 0, 255).astype(np.uint8))
+            # The arrays are indexed [x, y]. Match the saved preview and virtual sections.
+            img8 = np.ascontiguousarray(np.flipud(rgb.transpose(1, 0, 2)).clip(0, 255), dtype=np.uint8)
             h, w = img8.shape[:2]
             self._image = QImage(img8.tobytes(), w, h, 3 * w, QImage.Format.Format_RGB888).copy()
         self._refresh_text()
@@ -341,10 +407,12 @@ class _FrameCache:
 
     MAX_BYTES = 1_500_000_000
 
-    def __init__(self, frames: list, lut: Optional[np.ndarray]) -> None:
+    def __init__(self, frames: list, lut: Optional[np.ndarray], png_sha256: tuple[str, ...] = ()) -> None:
         import threading
         self._frames = frames
         self._lut = lut
+        self._hashes = png_sha256
+        self.failed_frame: int | None = None
         self._images: list[Optional[QImage]] = [None] * len(frames)
         self._stop = False
         self._thread: Optional[threading.Thread] = None
@@ -358,9 +426,10 @@ class _FrameCache:
     def _decode(self, index: int) -> Optional[QImage]:
         item = self._frames[index]
         if isinstance(item, str):
-            import cv2
-            item = cv2.imread(item, cv2.IMREAD_GRAYSCALE)
-            if item is None:
+            try:
+                item = decode_frame(item, self._hashes[index] if self._hashes else None)
+            except Exception:  # noqa: BLE001 - decoder failure must stop projection
+                self.failed_frame = index
                 return None
         array = np.asarray(item, dtype=np.uint8)
         if self._lut is not None:
@@ -369,7 +438,7 @@ class _FrameCache:
 
     def _fill(self) -> None:
         for i in range(1, len(self._frames)):
-            if self._stop:
+            if self._stop or self.failed_frame is not None:
                 return
             if self._images[i] is None:
                 self._images[i] = self._decode(i)
@@ -396,15 +465,16 @@ class ProjectorOutputWindow(QWidget):
     counting timer ticks: a 24 Hz timer ticks every 42 ms instead of 41.67, which would
     let the picture fall behind the turning vial by 0.8 % — over a print of 200 turns
     more than a whole turn. With `duration_s` the window stops by itself when the
-    planned dose has been delivered.
+    planned time has elapsed. The software cannot measure light at the vial.
     """
 
     tick = pyqtSignal(float, float)          # elapsed s, total s (0 = no limit)
-    finished = pyqtSignal(bool)              # True = the planned exposure was completed
+    finished = pyqtSignal(bool)              # True = the planned time elapsed
+    failed = pyqtSignal(str)
 
-    def __init__(self, frames: list, geometry: CanvasGeometry, fps: float, screen: object,
+    def __init__(self, frames: list, geometry: CanvasGeometry, fps: float, screen: QScreen,
                  static: Optional[np.ndarray] = None, duration_s: float = 0.0,
-                 lut: Optional[np.ndarray] = None) -> None:
+                 lut: Optional[np.ndarray] = None, png_sha256: tuple[str, ...] = ()) -> None:
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
         from PyQt6.QtCore import QElapsedTimer
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose, True)
@@ -413,42 +483,85 @@ class ProjectorOutputWindow(QWidget):
         self._fps = max(0.1, float(fps))
         self._duration = max(0.0, float(duration_s))
         self._static = None if static is None else _qimage(static if lut is None else lut[static])
-        self._cache = _FrameCache(frames, lut) if static is None and frames else None
+        self._cache = _FrameCache(frames, lut, png_sha256) if static is None and frames else None
         self._count = len(frames)
         self._shown = -1
         self._image: Optional[QImage] = None
         self._completed = False
+        self._closed = False
+        self._previous_frame = -1
         self._clock = QElapsedTimer()
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
         self._timer.timeout.connect(self._next)
         self._last_tick = -1.0
-        self.setScreen(screen)  # type: ignore[arg-type]
-        self.setGeometry(screen.geometry())  # type: ignore[attr-defined]
+        self._screen = screen
+        self.setScreen(screen)
+        self.setGeometry(screen.geometry())
+        app = QGuiApplication.instance()
+        if isinstance(app, QGuiApplication):
+            app.screenRemoved.connect(self._screen_removed)
+        screen.geometryChanged.connect(self._screen_changed)
         self.showFullScreen()
         if self._cache is not None:
-            self._clock.start()
-            self._next()
             # Poll faster than the frame rate; only a new frame index repaints.
             self._timer.start(max(2, min(10, int(500.0 / self._fps))))
 
     def elapsed_s(self) -> float:
         return self._clock.nsecsElapsed() / 1e9 if self._clock.isValid() else 0.0
 
+    def _screen_removed(self, screen: QScreen) -> None:
+        if screen is self._screen:
+            self._screen_changed()
+
+    def _screen_changed(self) -> None:
+        self._abort(tr("Экран отключён или изменилось разрешение. Вывод остановлен."))
+
+    def _abort(self, message: str) -> None:
+        if self._closed:
+            return
+        self._timer.stop()
+        self._image = self._static = None
+        self.repaint()
+        self.close()
+        self.failed.emit(message)
+
     def _next(self) -> None:
+        if self._closed or self._cache is None:
+            return
+        if self._cache.failed_frame is not None:
+            self._abort(tr("Не удалось прочитать кадр {index}. Вывод остановлен.").format(
+                index=self._cache.failed_frame + 1))
+            return
+        # Stay black until the background preload finishes. The wait must not
+        # be counted as part of the planned exposure.
+        if not self._clock.isValid():
+            if not self._cache.ready():
+                return
+            self._clock.start()
         t = self.elapsed_s()
-        if self._duration and t >= self._duration:
+        finished = self._duration > 0 and t >= self._duration
+        # Count complete frame intervals, including the last one. A delayed
+        # timeout must not report success if that entire frame was skipped.
+        frame = int(self._duration * self._fps + 1e-9) if finished else int(t * self._fps)
+        if frame > self._previous_frame + 1:
+            self._abort(tr("Компьютер пропустил кадр. Вывод остановлен. Уменьши скорость."))
+            return
+        if finished:
             self._completed = True
             self.tick.emit(self._duration, self._duration)
             self.close()
             return
-        index = int(t * self._fps) % self._count
-        if index != self._shown and self._cache is not None:
+        self._previous_frame = frame
+        index = frame % self._count
+        if index != self._shown:
             image = self._cache.get(index)
-            if image is not None:
-                self._image = image
+            if image is None:
+                self._abort(tr("Не удалось прочитать кадр {index}. Вывод остановлен.").format(index=index + 1))
+                return
+            self._image = image
             self._shown = index
-            self.update()
+            self.repaint()  # Do not let Qt merge consecutive projection frames.
         if t - self._last_tick >= 0.5:
             self._last_tick = t
             self.tick.emit(t, self._duration)
@@ -458,6 +571,9 @@ class ProjectorOutputWindow(QWidget):
             self.close()
 
     def closeEvent(self, event: object) -> None:  # noqa: N802
+        if self._closed:
+            return
+        self._closed = True
         self._timer.stop()
         if self._cache is not None:
             self._cache.close()
@@ -482,6 +598,7 @@ class ProjectorTab(QWidget):
     progress = pyqtSignal(float, str)
     logMessage = pyqtSignal(str)
     spinFailed = pyqtSignal(str)     # a .spin could not be made, saved or sent
+    exportingChanged = pyqtSignal(bool)
     framesReady = pyqtSignal(int)
     projectionTick = pyqtSignal(float, float)      # elapsed s, planned s (0 = endless)
     projectionFinished = pyqtSignal(bool)          # True = planned exposure completed
@@ -495,6 +612,9 @@ class ProjectorTab(QWidget):
         self._assemble_worker: Optional[VideoAssembleWorker] = None
         self._export_worker: Optional[VideoExportWorker] = None
         self._pack_worker: Optional[SpinPackWorker] = None
+        self._source: FrameSetInfo | None = None
+        self._pending_video: tuple[str, bool] | None = None
+        self._closing = False
         # Set by the main window: the print job (plan, resin, printer) for the frames shown,
         # and the extras of a .spin file (preview PNG, settings to redo the slice).
         self.job_provider: Optional[Callable[[int, int, int, float], Optional[PrintJob]]] = None
@@ -505,6 +625,7 @@ class ProjectorTab(QWidget):
         self._fps = BASE_FPS
         self._brightness = 1.0
         self._gamma = 2.2
+        self._preview_lut: np.ndarray | None = None
         self._one_turn = False
         self._timer = QTimer(self)
         self._timer.setTimerType(Qt.TimerType.PreciseTimer)
@@ -583,6 +704,9 @@ class ProjectorTab(QWidget):
         """Projector brightness (0.1…1 of full light) used for the projector and the video."""
         self._brightness = max(0.05, min(1.0, float(brightness)))
         self._gamma = float(gamma)
+        self.dose.set_brightness(self._brightness)
+        self._preview_lut = self._lut()
+        self._show(self._frame_index)
 
     def _lut(self) -> Optional[np.ndarray]:
         return None if self._brightness >= 0.999 else brightness_lut(self._brightness, self._gamma)
@@ -609,8 +733,15 @@ class ProjectorTab(QWidget):
     # ------------------------------------------------------------------ frames
     def set_output_dir(self, path: str) -> None:
         if path != self._output_dir:
+            if self._assemble_worker is not None:
+                self._assemble_worker.request_cancel()
+                self._assemble_worker = None
             self._timer.stop()
             self._frames = []
+            self._source = None
+            self._true_size = None
+            self.preview.set_true_size(None)
+            self.preview.set_message("Кадры появятся после расчёта света")
             self._frame_index = 0
             self.play_pause_btn.setEnabled(False)
             self.scrubber.setEnabled(False)
@@ -618,30 +749,38 @@ class ProjectorTab(QWidget):
         self._output_dir = path
         self.dir_label.setText(f"{tr('Папка кадров: ')}{path}")
         self.dose.load(path)
+        self._refresh_info()
 
     def _on_assemble_clicked(self) -> None:
         if not self._output_dir or not os.path.isdir(self._output_dir):
             QMessageBox.warning(self, tr("Внимание"), tr("Сначала рассчитай свет."))
+            return
+        if self._assemble_worker is not None:
             return
         self._timer.stop()
         self.preview.set_message(tr("Загружаю кадры…"))
         self.progress.emit(0.0, "Загрузка кадров...")
         self._assemble_worker = VideoAssembleWorker(self._output_dir, self)
         self._job_controller.register(self._assemble_worker)
-        self._assemble_worker.progress.connect(lambda f, m: self.progress.emit(f, m))
+        worker = self._assemble_worker
+        worker.progress.connect(lambda f, m: self.progress.emit(f, m) if worker is self._assemble_worker else None)
         self._assemble_worker.finished_ok.connect(self._on_assembled)
         self._assemble_worker.failed.connect(self._on_assemble_failed)
+        worker.finished.connect(lambda: self._assembly_finished(worker))
         self._assemble_worker.start()
 
+    def _assembly_finished(self, worker: VideoAssembleWorker) -> None:
+        if self._assemble_worker is worker:
+            self._assemble_worker = None
+        worker.deleteLater()
+
     def _on_assembled(self, frames: List[np.ndarray]) -> None:
+        worker = self._assemble_worker
+        if worker is None or self.sender() is not worker or worker.frame_set is None:
+            return
         self._frames = frames
-        self._true_size = None
-        try:
-            from spinslicer.frame_io import FrameRepository
-            frame_set = FrameRepository.validate(self._output_dir or "")
-            self._true_size = (int(frame_set.width), int(frame_set.height))
-        except Exception:
-            pass
+        self._source = worker.frame_set
+        self._true_size = (worker.frame_set.width, worker.frame_set.height)
         self.preview.set_true_size(self._true_size)
         self._frame_index = 0
         self.play_pause_btn.setEnabled(True)
@@ -657,6 +796,8 @@ class ProjectorTab(QWidget):
         self._start_playback(one_turn=True)
 
     def _on_assemble_failed(self, msg: str) -> None:
+        if self.sender() is not self._assemble_worker:
+            return
         self.progress.emit(0.0, tr("Сборка видео не удалась."))
         self.preview.set_message(tr("Не удалось прочитать кадры"))
         QMessageBox.critical(self, tr("Ошибка"), msg)
@@ -665,7 +806,8 @@ class ProjectorTab(QWidget):
         if not self._frames:
             return
         self._frame_index = index % len(self._frames)
-        self.preview.set_frame(self._frames[self._frame_index])
+        frame = self._frames[self._frame_index]
+        self.preview.set_frame(self._preview_lut[frame] if self._preview_lut is not None else frame)
         self.frame_label.setText(f"{self._frame_index + 1} / {len(self._frames)}")
         if self.scrubber.value() != self._frame_index:
             self.scrubber.blockSignals(True)
@@ -734,55 +876,112 @@ class ProjectorTab(QWidget):
         super().hideEvent(event)  # type: ignore[arg-type]
 
     # ------------------------------------------------------------------ output
-    def _printer_frames(self) -> list:
-        """The saved PNG frames at full resolution when available (the preview may be downscaled)."""
-        if self._output_dir:
-            try:
-                from spinslicer.frame_io import FrameRepository
-                return list(FrameRepository.validate(self._output_dir).paths)
-            except Exception:
-                pass
-        return list(self._frames)
+    def _printer_frames(self) -> FrameSetInfo | None:
+        """Only validated originals may be used for projection, MP4 or a .spin file."""
+        if not self._output_dir:
+            QMessageBox.warning(self, tr("Внимание"), tr("Сначала рассчитай свет."))
+            return None
+        try:
+            # The preview worker already checked the complete run. The encoder
+            # and projector verify those same hashes when decoding each file.
+            info = self._source or FrameRepository.validate(self._output_dir)
+        except (ValueError, OSError) as exc:
+            self.logMessage.emit(str(exc))
+            QMessageBox.warning(self, tr("Не удалось прочитать кадры"),
+                                tr("Проверь исходные PNG или пересчитай свет.") + f"\n\n{exc}")
+            return None
+        if not self._geometry.fits(info.width, info.height):
+            QMessageBox.warning(self, tr("Внимание"),
+                                tr("Часть кадра за пределами экрана. Проверь разрешение и сдвиг."))
+            return None
+        return info
+
+    def projector_screens(self) -> list[QScreen]:
+        """Exclude the actual slicer window's display, even if it is not the primary one."""
+        current = self.screen() or QGuiApplication.primaryScreen()
+        return [s for s in QGuiApplication.screens() if s is not current]
 
     @staticmethod
-    def projector_screens() -> list:
-        """Screens other than the one the window is on (candidates for the projector)."""
-        screens = QGuiApplication.screens()
-        primary = QGuiApplication.primaryScreen()
-        return [s for s in screens if s is not primary]
+    def _native_size(screen: QScreen) -> tuple[int, int]:
+        scale = screen.devicePixelRatio()
+        return round(screen.size().width() * scale), round(screen.size().height() * scale)
 
-    def show_on_projector(self, pattern: bool = False, duration_s: float = 0.0) -> bool:
-        """Frames full screen on the second display; stops by itself after duration_s (0 = never)."""
+    def show_on_projector(self, pattern: bool = False, duration_s: float = 0.0, *,
+                          alignment: tuple[CanvasGeometry, int, int] | None = None) -> bool:
+        """Show a calibrated pattern or the original frames 1:1 on the chosen display."""
+        if self.is_projecting() or self.busy():
+            QMessageBox.information(self, tr("Проектор"), tr("Сначала останови вывод или дождись экспорта."))
+            return False
         screens = self.projector_screens()
         if not screens:
             QMessageBox.information(self, tr("Проектор"), tr(
                 "Второй экран не найден. Подключи проектор как второй монитор "
                 "(расширенный рабочий стол) или сохрани видео."))
             return False
-        self.stop_projector()
+        screen = screens[0]
+        if len(screens) > 1:
+            labels = []
+            for i, candidate in enumerate(screens, 1):
+                sw, sh = self._native_size(candidate)
+                labels.append(f"{i}. {candidate.name()} · {sw}×{sh}")
+            choice, ok = QInputDialog.getItem(self, tr("Проектор"), tr("Выбери экран проектора"), labels, 0, False)
+            if not ok:
+                return False
+            screen = screens[labels.index(choice)]
+        geometry = alignment[0] if pattern and alignment is not None else self._geometry
+        sw, sh = self._native_size(screen)
+        if abs(sw - geometry.width) > 1 or abs(sh - geometry.height) > 1:
+            QMessageBox.warning(self, tr("Проектор"), tr(
+                "Экран {screen}, в настройках {canvas}. Выбери разрешение проектора для вывода 1:1.").format(
+                    screen=f"{sw}×{sh}", canvas=f"{geometry.width}×{geometry.height}"))
+            return False
         if pattern:
-            w, h = self._true_size or ((self._frames[0].shape[1], self._frames[0].shape[0]) if self._frames
-                                       else (self._geometry.height // 2, self._geometry.height // 3))
-            static = alignment_pattern(self._geometry, w, h)
-            self._output_window = ProjectorOutputWindow([], self._geometry, self._fps, screens[0], static)
+            if alignment is not None:
+                _, w, h = alignment
+            else:
+                w, h = self._true_size or (geometry.height // 2, geometry.height // 3)
+            if not geometry.fits(w, h):
+                QMessageBox.warning(self, tr("Проектор"),
+                                    tr("Часть кадра за пределами экрана. Проверь разрешение и сдвиг."))
+                return False
+            static = alignment_pattern(geometry, w, h)
+            self._output_window = ProjectorOutputWindow([], geometry, self._fps, screen, static)
         else:
             frames = self._printer_frames()
             if not frames:
                 return False
-            self._output_window = ProjectorOutputWindow(frames, self._geometry, self._fps, screens[0],
-                                                        duration_s=duration_s, lut=self._lut())
+            hz = screen.refreshRate()
+            if hz > 0 and self._fps > hz + 0.01:
+                QMessageBox.warning(self, tr("Проектор"), tr(
+                    "Нужно {fps} кадров/с, экран поддерживает {hz} Гц. Уменьши скорость.").format(
+                        fps=f"{self._fps:g}", hz=f"{hz:g}"))
+                return False
+            if duration_s <= 0 and QMessageBox.question(
+                self, tr("Проектор"), tr("Время засветки неизвестно. Включить до нажатия Esc?"),
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.No,
+            ) != QMessageBox.StandardButton.Yes:
+                return False
+            self._output_window = ProjectorOutputWindow(frames.paths, geometry, self._fps, screen,
+                                                        duration_s=duration_s, lut=self._lut(),
+                                                        png_sha256=frames.png_sha256)
         window = self._output_window
         window.tick.connect(self.projectionTick.emit)
         window.finished.connect(lambda done, w=window: self._on_projection_finished(w, done))
+        window.failed.connect(self._on_projection_failed)
         self.logMessage.emit(tr("Кадры выводятся на второй экран. Esc — остановить."))
         return True
+
+    def _on_projection_failed(self, message: str) -> None:
+        self.logMessage.emit(message)
+        QMessageBox.warning(self, tr("Проектор"), message)
 
     def _on_projection_finished(self, window: object, completed: bool) -> None:
         if self._output_window is window:
             self._output_window = None
         self.projectionFinished.emit(completed)
         if completed:
-            self.logMessage.emit(tr("Засветка завершена: доза набрана."))
+            self.logMessage.emit(tr("Плановое время засветки истекло."))
 
     def stop_projector(self) -> None:
         if self._output_window is not None:
@@ -792,19 +991,40 @@ class ProjectorTab(QWidget):
                 pass
             self._output_window = None
 
+    def _save_path(self, title: str, suggested: str, file_filter: str, extension: str) -> str:
+        initial = os.path.join(last_directory("export"), suggested)
+        path, _ = QFileDialog.getSaveFileName(self, tr(title), initial, file_filter)
+        if not path or path.lower().endswith(extension):
+            return path
+        # The native dialog only checked the path the user actually typed.
+        path += extension
+        if os.path.lexists(path):
+            choice = QMessageBox.question(
+                self, tr("Файл уже есть"), f"{os.path.basename(path)}\n\n{tr('Заменить?')}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
+            if choice != QMessageBox.StandardButton.Yes:
+                return ""
+        return path
+
     def _on_save_clicked(self) -> None:
+        if self.busy():
+            return
         frames = self._printer_frames()
         if not frames:
-            QMessageBox.warning(self, tr("Внимание"), tr("Сначала рассчитай свет."))
             return
         g = self._geometry
-        path, _ = QFileDialog.getSaveFileName(self, tr("Сохранить видео"), f"print_{g.width}x{g.height}.mp4", "MP4 (*.mp4)")
+        path = self._save_path("Сохранить видео", f"print_{g.width}x{g.height}.mp4", "MP4 (*.mp4)", ".mp4")
         if not path:
             return
-        self.progress.emit(0.0, "Экспорт в MP4...")
-        job = self._job(len(frames))
-        self._start_export(frames, self._fps, path, g, self._lut(),
-                           comment=mp4_comment(job) if job is not None else None)
+        try:
+            job = self._job(frames.frame_count)
+            if self.job_provider and job is None:
+                raise ValueError(tr("Параметры кадров изменились. Пересчитай свет."))
+            self.progress.emit(0.0, "Экспорт в MP4...")
+            self._start_export(frames.paths, self._fps, path, g, self._lut(), png_sha256=frames.png_sha256,
+                               comment=mp4_comment(job) if job is not None else None)
+        except (OSError, ValueError, TypeError, ArithmeticError, AttributeError) as exc:
+            self._on_export_failed(str(exc))
 
     def _job(self, frame_count: int) -> Optional[PrintJob]:
         if self.job_provider is None:
@@ -814,62 +1034,111 @@ class ProjectorTab(QWidget):
         return self.job_provider(frame_count, g.width + g.width % 2, g.height + g.height % 2, self._fps)
 
     def busy(self) -> bool:
-        return any(w is not None and w.isRunning() for w in (self._export_worker, self._pack_worker))
+        return self._export_worker is not None or self._pack_worker is not None
 
     def export_spin(self, printer: Optional[PrinterAddress] = None, *, path: Optional[str] = None,
                     on_saved: Optional[Callable[[str], None]] = None,
                     on_uploaded: Optional[Callable[[str, object], None]] = None) -> bool:
         """Encode the video and pack a .spin file: sent to `printer`, written to `path` (a USB
         stick), or saved where the user says. `on_saved` / `on_uploaded` replace the "Done" box."""
-        frames = self._printer_frames()
-        if not frames:
-            QMessageBox.warning(self, tr("Внимание"), tr("Сначала рассчитай свет."))
-            return False
         if self.busy():
             QMessageBox.information(self, tr("Внимание"), tr("Подожди: идёт экспорт."))
             return False
-        job = self._job(len(frames))
-        if job is None:
+        frames = self._printer_frames()
+        if not frames:
             return False
-        if printer is None and path is not None:
-            work_dir = os.path.dirname(os.path.abspath(path))
-        elif printer is None:
-            path, _ = QFileDialog.getSaveFileName(self, tr("Экспорт для принтера (.spin)"),
-                                                  spin_name(job.name), f"SpinPrinter (*{SPIN_EXTENSION})")
-            if not path:
-                return False
-            if not path.lower().endswith(SPIN_EXTENSION):
-                path += SPIN_EXTENSION
-            work_dir = os.path.dirname(os.path.abspath(path))
-        else:
-            work_dir = tempfile.mkdtemp(prefix="spinslicer-send-")
-            path = os.path.join(work_dir, spin_name(job.name))
-        fd, video = tempfile.mkstemp(prefix=".spinslicer-video-", suffix=".mp4", dir=work_dir)
-        os.close(fd)
-        self.progress.emit(0.0, "Экспорт в MP4...")
-        self._start_export(frames, self._fps, video, self._geometry, self._lut(), comment=mp4_comment(job),
-                           on_done=lambda _p: self._pack(job, video, path, printer, on_saved, on_uploaded))
-        self._export_worker.failed.connect(lambda _m: _remove(video))  # type: ignore[union-attr]
-        self._export_worker.cancelled.connect(lambda: _remove(video))  # type: ignore[union-attr]
-        self._export_worker.failed.connect(self.spinFailed.emit)  # type: ignore[union-attr]
-        self._export_worker.cancelled.connect(lambda: self.spinFailed.emit(""))  # type: ignore[union-attr]
+        work_dir = ""
+        try:
+            job = self._job(frames.frame_count)
+            if job is None:
+                raise ValueError(tr("Параметры кадров изменились. Пересчитай свет."))
+            geometry, fps, lut = self._geometry, self._fps, self._lut()
+            comment = mp4_comment(job)
+            # A different STL can be opened while the encoder is running.
+            preview, settings = self.spin_extras() if self.spin_extras is not None else (None, None)
+            if printer is None:
+                if path is None:
+                    path = self._save_path("Экспорт для принтера (.spin)", spin_name(job.name),
+                                           f"SpinPrinter (*{SPIN_EXTENSION})", SPIN_EXTENSION)
+                if not path:
+                    return False
+                if not path.lower().endswith(SPIN_EXTENSION):
+                    path += SPIN_EXTENSION
+                parent = os.path.dirname(os.path.abspath(path))
+                if not os.path.isdir(parent):
+                    raise FileNotFoundError(parent)
+            else:
+                work_dir = tempfile.mkdtemp(prefix="spinslicer-send-")
+                path = os.path.join(work_dir, spin_name(job.name))
+            # Keep the temporary MP4 off the USB stick. Only the final archive
+            # needs space there and it is replaced atomically by write_spin().
+            fd, video = tempfile.mkstemp(prefix=".spinslicer-video-", suffix=".mp4", dir=work_dir or None)
+            self._pending_video = video, bool(work_dir)
+            os.close(fd)
+            destination = path
+            self.progress.emit(0.0, "Экспорт в MP4...")
+            self._start_export(frames.paths, fps, video, geometry, lut, comment=comment,
+                               png_sha256=frames.png_sha256,
+                               on_done=lambda _p: self._pack(job, video, destination, printer, preview,
+                                                           settings, on_saved, on_uploaded))
+        except (OSError, ValueError, TypeError, ArithmeticError, AttributeError) as exc:
+            self._discard_video()
+            if work_dir:
+                _remove_empty_dir(work_dir)
+            self._on_spin_failed(str(exc))
+            return False
         return True
 
+    def _discard_video(self) -> None:
+        if self._pending_video is not None:
+            video, remove_dir = self._pending_video
+            self._pending_video = None
+            _remove(video)
+            if remove_dir:
+                _remove_empty_dir(os.path.dirname(video))
+
     def _pack(self, job: PrintJob, video: str, path: str, printer: Optional[PrinterAddress],
+              preview: bytes | None, settings: dict | None,
               on_saved: Optional[Callable[[str], None]] = None,
               on_uploaded: Optional[Callable[[str, object], None]] = None) -> None:
-        preview, settings = self.spin_extras() if self.spin_extras is not None else (None, None)
-        self._pack_worker = SpinPackWorker(job, video, path, preview_png=preview, slicer_settings=settings,
-                                           printer=printer, remove_spin=printer is not None, parent=self)
-        self._job_controller.register(self._pack_worker)
-        self._pack_worker.progress.connect(lambda f, m: self.progress.emit(f, m))
+        if self._closing:
+            self._discard_video()
+            return
+        worker = SpinPackWorker(job, video, path, preview_png=preview, slicer_settings=settings,
+                                printer=printer, remove_spin=printer is not None, parent=self)
+        self._pack_worker = worker
+        self._job_controller.register(worker)
+        worker.progress.connect(self.progress.emit)
         if printer is None:
-            self._pack_worker.packed.connect(on_saved or self._on_spin_saved)
-        self._pack_worker.uploaded.connect(on_uploaded or self._on_spin_uploaded)
-        self._pack_worker.failed.connect(self._on_spin_failed)
-        self._pack_worker.start()
+            saved = on_saved or self._on_spin_saved
+            worker.packed.connect(lambda path: None if self._closing else saved(path))
+        uploaded = on_uploaded or self._on_spin_uploaded
+        worker.uploaded.connect(lambda label, reply: None if self._closing else uploaded(label, reply))
+        worker.failed.connect(self._on_spin_failed)
+        worker.cancelled.connect(lambda: self.spinFailed.emit(""))
+        worker.finished.connect(lambda: self._export_finished(worker))
+        self._pending_video = None  # SpinPackWorker now owns the temporary file
+        worker.start()
+
+    def _export_finished(self, worker: VideoExportWorker | SpinPackWorker) -> None:
+        if worker is self._export_worker:
+            self._export_worker = None
+            self._discard_video()
+        if worker is self._pack_worker:
+            self._pack_worker = None
+        worker.deleteLater()
+        if not self.busy():
+            self.exportingChanged.emit(False)
+
+    def finish_shutdown(self) -> None:
+        """All workers have stopped. Ignore queued success signals during teardown."""
+        self._closing = True
+        self._timer.stop()
+        self._assemble_worker = None
+        self._discard_video()
 
     def _on_spin_saved(self, path: str) -> None:
+        remember_directory("export", path)
         self.progress.emit(1.0, "Файл для принтера сохранён.")
         self.logMessage.emit(f".spin: {path}")
         QMessageBox.information(self, tr("Готово"), f"{tr('Файл для принтера сохранён')}:\n{path}\n\n"
@@ -883,13 +1152,18 @@ class ProjectorTab(QWidget):
                                 + (f":\n{name}" if name else ""))
 
     def _on_spin_failed(self, msg: str) -> None:
+        if self._closing:
+            return
         self.progress.emit(0.0, "Не удалось подготовить файл для принтера.")
         self.spinFailed.emit(msg)
-        QMessageBox.critical(self, tr("Не удалось отправить на принтер"), msg)
+        self.logMessage.emit(msg)
+        QMessageBox.critical(self, tr("Не удалось подготовить файл для принтера."), tr(msg.split("\n")[0]))
 
     def _on_ramp_clicked(self) -> None:
+        if self.busy():
+            return
         g = self._geometry
-        path, _ = QFileDialog.getSaveFileName(self, tr("Сохранить видео"), "gray_ramp.mp4", "MP4 (*.mp4)")
+        path = self._save_path("Сохранить видео", "gray_ramp.mp4", "MP4 (*.mp4)", ".mp4")
         if not path:
             return
         ramp = calibration_ramp(g.width, g.height)
@@ -898,23 +1172,37 @@ class ProjectorTab(QWidget):
 
     def _start_export(self, frames: list, fps: float, path: str, canvas: Optional[CanvasGeometry],
                       lut: Optional[np.ndarray] = None, comment: Optional[str] = None,
-                      on_done: Optional[Callable[[str], None]] = None) -> None:
-        self._export_worker = VideoExportWorker(frames, fps, path, self, canvas=canvas, lut=lut, comment=comment)
-        self._job_controller.register(self._export_worker)
-        self._export_worker.progress.connect(lambda f, m: self.progress.emit(f, m))
-        self._export_worker.finished_ok.connect(on_done or self._on_export_done)
-        self._export_worker.failed.connect(self._on_export_failed)
-        self._export_worker.start()
+                      on_done: Optional[Callable[[str], None]] = None,
+                      png_sha256: tuple[str, ...] = ()) -> None:
+        spin = on_done is not None
+        worker = VideoExportWorker(frames, fps, path, self, canvas=canvas, lut=lut, comment=comment,
+                                   png_sha256=png_sha256, for_spin=spin)
+        self._export_worker = worker
+        self._job_controller.register(worker)
+        worker.progress.connect(self.progress.emit)
+        worker.finished_ok.connect(on_done or self._on_export_done)
+        worker.failed.connect(self._on_spin_failed if spin else self._on_export_failed)
+        if spin:
+            worker.cancelled.connect(lambda: self.spinFailed.emit(""))
+        worker.finished.connect(lambda: self._export_finished(worker))
+        self.exportingChanged.emit(True)
+        worker.start()
 
     def _on_export_done(self, path: str) -> None:
+        if self._closing:
+            return
+        remember_directory("export", path)
         self.progress.emit(1.0, "Видео сохранено.")
         self.logMessage.emit(f"MP4: {path}")
         QMessageBox.information(self, tr("Готово"), f"{tr('Видео сохранено')}:\n{path}\n\n"
                                 + tr("Показывай его на проекторе во весь экран, без масштабирования."))
 
     def _on_export_failed(self, msg: str) -> None:
+        if self._closing:
+            return
         self.progress.emit(0.0, "Экспорт не удался.")
-        QMessageBox.critical(self, tr("Экспорт не удался"), msg)
+        self.logMessage.emit(msg)
+        QMessageBox.critical(self, tr("Экспорт не удался"), tr(msg.split("\n")[0]))
 
     def composed_frame(self, index: int = 0) -> Optional[np.ndarray]:
         if not self._frames:
@@ -927,6 +1215,7 @@ class ProjectorTab(QWidget):
     def closeEvent(self, event) -> None:  # noqa: N802 (имя метода задано Qt)
         self.stop_projector()
         if self._job_controller.shutdown():
+            self.finish_shutdown()
             event.accept()
         else:
             event.ignore()

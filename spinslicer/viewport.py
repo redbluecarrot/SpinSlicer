@@ -405,6 +405,7 @@ class Viewport3D(QWidget):
         # auto_update=False: pyvistaqt otherwise redraws the scene 5×/s forever even
         # when nothing changed. Every change here asks for its own frame (request_render).
         self._offscreen = os.environ.get("QT_QPA_PLATFORM") == "offscreen"
+        self._closed = False
         if self._offscreen:
             # Headless (CI): QtInteractor builds a QOpenGLWidget, which the offscreen Qt
             # platform lacks and which then segfaults. A plain off-screen plotter plus a
@@ -1203,7 +1204,7 @@ class Viewport3D(QWidget):
         several calls in one event-loop turn each cost a full frame. A widget
         update is coalesced by Qt: one paint, one VTK render.
         """
-        if self._offscreen:
+        if self._offscreen or self._closed:
             return
         if wake:
             self._poke_boil()
@@ -1237,7 +1238,13 @@ class Viewport3D(QWidget):
 
     def shutdown(self) -> None:
         """Release VTK before Qt destroys the OpenGL contexts (clean exit, no tracebacks)."""
+        if self._closed:
+            return
+        self._closed = True
         self._boil_timer.stop()
+        self._overflow_timer.stop()
+        self._stop_camera_animation()
+        self._stop_matrix_animation()
         try:
             self.plotter.close()
         except Exception:
@@ -1682,7 +1689,7 @@ class Viewport3D(QWidget):
 
     def _animate_pending_affine(self) -> None:
         self._affine_capture_pending = False
-        if self._model_actor is None:
+        if self._closed or self._model_actor is None:
             return
         target = np.asarray(self._model_actor.user_matrix, dtype=np.float64).copy()
         start = self._pending_affine_start
