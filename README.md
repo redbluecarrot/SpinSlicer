@@ -114,7 +114,9 @@ Use Python 3.12 for the pinned dependencies.
 For an X11 desktop on a minimal Ubuntu 24.04 system, install the Qt and OpenGL runtime libraries.
 
 ```bash
-sudo apt install libgl1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1
+sudo apt install libgl1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
+  libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+  libx11-xcb1 libxcb-randr0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0
 ```
 
 ```bash

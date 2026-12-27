@@ -54,7 +54,9 @@ Section: science
 Priority: optional
 Architecture: amd64
 Maintainer: SpinSlicer maintainers <maintainers@example.invalid>
-Depends: libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-keysyms1, libdbus-1-3, libglib2.0-0
+Depends: libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-keysyms1,
+ libx11-xcb1, libxcb-randr0, libxcb-shape0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxcb-render0,
+ libdbus-1-3, libglib2.0-0
 Description: Projection and frame-preview tool for volumetric printing
  SpinSlicer is a PyQt desktop application for preparing and inspecting
  tomographic projection runs.

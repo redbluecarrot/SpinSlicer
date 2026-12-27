@@ -119,7 +119,9 @@ bash spinslicer.sh --install-shortcut
 Для запуска окна через X11 в минимальной установке Ubuntu 24.04 установите библиотеки Qt и OpenGL.
 
 ```bash
-sudo apt install libgl1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1
+sudo apt install libgl1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 \
+  libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 \
+  libx11-xcb1 libxcb-randr0 libxcb-shape0 libxcb-shm0 libxcb-sync1 libxcb-xfixes0 libxcb-render0
 ```
 
 ```bash
