@@ -84,7 +84,7 @@ SpinSlicer 为断层扫描式体积增材制造（VAM / CAL）准备打印：装
 
 ### 从源码搭建开发环境
 
-SpinSlicer 支持 Python 3.11 和 3.12。
+请使用 Python 3.12 安装项目指定版本的依赖。
 
 ```bash
 python -m venv .venv

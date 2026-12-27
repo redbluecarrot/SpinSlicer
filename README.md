@@ -47,13 +47,15 @@ See the [release notes](docs/releases/) for what changed in each version.
   rotation during a frame are all in the model. Typical runs finish in seconds to about
   a minute. See the [benchmarks](docs/validation/resources.md) and the
   [comparison with OSMO, PM, BCLP and classic CAL](docs/validation/engine-comparison.md).
-- **Virtual print:** the frames as the projector will really show them (8-bit,
-  gamma, contrast, row blur) are turned back into dose; the cured part is shown in
-  3D next to the model, with the match (IoU) and the exposure margin.
+- **Virtual print** predicts the cured volume from 8-bit projections on the solver grid
+  before the final resize for the projector. Compare the 3D result with the model
+  and check the volume overlap (IoU) and exposure margin.
 - **Print plan:** print time and number of turns from the resin's gel dose,
   absorption and the projector's irradiance; exposure calibration print for a new resin.
-- **Dose card:** shows which areas in the middle layer would cure. Use the slider
-  to adjust the print exposure and see how the predicted shape changes.
+- **Dose card** uses the middle layer from the resized PNGs. Lower brightness
+  extends the exposure and increases the contribution from the projector's black
+  level. The estimate can differ slightly due to 8-bit rounding. Press **100 %**
+  to restore the planned exposure.
 - **Projector output:** frames are held in memory and shown at native resolution,
   with one pixel row per layer. The app selects frames by elapsed time, lets you
   adjust brightness and stops the projector after the planned exposure.
@@ -107,23 +109,47 @@ Download pre-built binaries directly from [Releases](https://github.com/redbluec
 
 ### Development Setup from Source
 
-SpinSlicer supports Python 3.11 and 3.12.
+Use Python 3.12 for the pinned dependencies.
+
+For an X11 desktop on a minimal Ubuntu 24.04 system, install the Qt and OpenGL runtime libraries.
+
+```bash
+sudo apt install libgl1 libegl1 libgl1-mesa-dri libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1
+```
 
 ```bash
 python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS/Linux
+# Windows PowerShell
+.\.venv\Scripts\Activate.ps1
+# Linux
 # source .venv/bin/activate
 
 python -m pip install -r requirements.txt -r requirements-dev.txt
+python -m spinslicer
 ```
 
-Run the application with:
+To run from another directory, install the application with `python -m pip install .`
+and use `python -m spinslicer`. On Linux, `bash spinslicer.sh --reset` rebuilds
+a private runtime under the user cache and leaves the project's `.venv` alone.
 
-```bash
-python SpinSlicer.py
-```
+### Keyboard shortcuts
+
+| Key | Action |
+| --- | --- |
+| Ctrl+O | Open an STL |
+| Ctrl+Z | Undo a model edit |
+| Ctrl+Shift+Z or Ctrl+Y | Redo a model edit |
+| Home | Reset the camera on the Model page |
+| Ctrl+S | Save a local `.spin`, even when connected to a printer |
+| Esc | Stop direct projection |
+
+A part can fit inside the vial and still be hard to illuminate from every angle.
+On the **Model** page, look for **Light field**. If the bounding box fits after
+centring or rotating, SpinSlicer offers to move the part at its current scale.
+Taller orientations take more layers to compute. Press Ctrl+Z to undo the move.
+
+Recompute the light after moving, rotating or scaling the part. You can adjust
+playback speed, brightness and projector offset without recalculating the frames.
 
 ## Projection engine
 
@@ -173,6 +199,7 @@ output_frames/
     ├── virtual_print.stl         the part the frames would cure
     ├── virtual_print_slices.png  a few layers: cured / extra / missing
     ├── reconstruction_dose.npy   dose of the middle layer from the saved PNGs
+    ├── reconstruction_black.npy  background dose when projector contrast is set
     ├── reconstruction_target.npy
     ├── reconstruction_preview.png
     ├── dose_stats.txt
@@ -180,41 +207,49 @@ output_frames/
     └── manifest.json
 ```
 
-`manifest.json` stores the source identity, parameters, transform matrix,
-engine, frame geometry (detector span, pixel pitch, Z pitch) and `complete: true`.
-A run is published only after every PNG and the metadata pass validation.
+`manifest.json` records the source identity, transform, optical parameters, frame geometry,
+a SHA-256 digest for each PNG and the `complete` flag. The player ignores incomplete runs.
+Export reads full-resolution PNGs and checks them against the recorded digests. Legacy
+folders still open, with no original digest available for comparison.
 
 ## Printing on a SpinPrinter
 
-In **Settings → Printer**, use **Find on the network** to discover printers via mDNS
-(`_spinprinter._tcp`, optional dependency `pip install zeroconf`). Discovery also checks
-`spinprinter.local` and the older `spinslicer.local` address. You can enter a hostname or IP
-such as `192.168.1.40` manually.
+In **Settings → Printer**, choose **Find on the network** or enter a hostname or IP address.
+The installed `zeroconf` package provides mDNS discovery for `_spinprinter._tcp`.
+SpinSlicer also checks `spinprinter.local` and the older `spinslicer.local`.
 
-**Connect** reads the projector resolution and irradiance, vial dimensions and centre calibration
-from the printer (`GET /api/printer`). SpinSlicer reconnects to the same printer on the next launch.
-To save changes to the printer, use **Write to printer** and review the changes before confirming
-(`POST /api/printer`, `POST /api/calibration`).
+**Connect** reads the projector resolution and irradiance, vial dimensions and centre calibration.
+SpinSlicer remembers this printer. To save changes on the printer, choose **Write to printer**
+and review the changes before confirming.
 
-**On the Print page:**
+1. Check the estimated time, turns and exposure margin on **Print**. If the panel suggests
+   a speed for your display, you can apply it without recomputing the projections.
+2. **Print** uploads the `.spin` and asks SpinPi for a plan via `/api/plan`. A short version
+   suffix in the network filename keeps different plans and projections separate.
+   A mismatched profile, vial width or excessive motor speed blocks the print request.
+   If the printer calibration changed, click **Refresh profile**, check the updated
+   settings and recalculate. Refreshing leaves the decision to send the job to you.
+3. Review the printer's turn count, speed, time and dose deviation. SpinSlicer asks for a
+   decision if the dose is unknown or outside tolerance. Declining leaves the uploaded file
+   available in the printer's library.
+4. Put the vial in place and confirm on the printer's screen. Use SpinSlicer to cancel a
+   pending request or stop a running job.
 
-- **Print** packs the `.spin`, uploads it (`PUT /api/files/<name>.spin`) and asks the printer to
-  print it (`POST /api/print` with `"confirm": true`). The printer does not start by itself: its
-  screen asks "Print?", and a push of the joystick there starts it (the vial has to be in place).
-  The Print step shows the current stage, turn count and time remaining. You can stop the job there.
-- **To USB stick** writes the `.spin` straight to the root of a USB stick (it finds removable
-  drives on Windows, macOS and Linux; asks which one when there are several) and offers to eject
-  it. No stick: the usual "Save as".
-- **Export and projector** also lets you save the `.spin` to a folder.
+Without a connection, **Save .spin** opens a file picker. **To USB stick** writes the package
+to the drive and offers to eject it. You can pick a folder if no drive is present.
 
-The `.spin` is a plain uncompressed ZIP (any archiver opens it) with `spin.json` (frames, fps,
-size, the rotation direction `rotation`, `frame0_angle_deg`, the video's `sha256`, revolutions
-and print time from the plan including exposure and brightness, resin, projector), `video.mp4`
-(one revolution of the vial), `preview.png` (the part, 320×320) and `slicer.json` (the settings to
-redo the slice). The format is specified in SpinPrinter, `docs/ecosystem.ru.md`, section 3.
+A `.spin` is a ZIP archive. `spin.json` stores the plan, printer and resin settings, video
+metadata and video SHA-256. `video.mp4` contains one turn in full-range, lossless H.264.
+FFmpeg with libx264 is required. `preview.png` and `slicer.json` help identify the job and
+review its settings. Keep the original STL separately.
 
-The plain "Save video" export carries the plan too: it is in the MP4 `comment` tag
-(`"format": "spinslicer-print"`), so SpinPi knows the revolutions of a bare `.mp4` as well.
+A standalone MP4 uses full-range H.264 with lossy compression for compatibility.
+It carries the plan in the `comment` tag (`spinslicer-print`). If FFmpeg is unavailable,
+only standalone MP4 export can fall back to mp4v.
+
+For direct projection, use an extended desktop at the projector's native resolution.
+The timer follows the planned duration. SpinSlicer stops if a frame is missed or unreadable.
+It cannot measure the physical dose or track motor position in this mode.
 
 ## Project layout
 
@@ -240,10 +275,9 @@ The plain "Save video" export carries the plan too: it is in the MP4 `comment` t
 ## Validation and safety
 
 Before computing, SpinSlicer checks mesh finiteness, triangle count, bounds, fit
-in the vial, layer count, memory and output budgets. The computation runs in a
-separate process and can be cancelled at any time. Output directories are
-committed only after all PNG files and metadata pass validation. Local paths are
-opened through Qt's desktop API rather than a shell command.
+in the vial, layer count, memory and output budgets. Calculation runs in a separate
+process and supports cancellation. Interrupted runs may leave an incomplete folder.
+The virtual print is a prediction based on the optical model. Calibrate the actual setup.
 
 ## Development checks
 
@@ -251,9 +285,21 @@ opened through Qt's desktop API rather than a shell command.
 python -m pytest
 python -m ruff check .
 python -m mypy
+python -m spinslicer --self-check build/self-check
 ```
 
-GitHub Actions runs the same checks on pushes and pull requests.
+The self-check uses temporary settings. It slices a small model, checks the dose,
+compares each decoded frame to its source and reads back the `.spin`. See
+`build/self-check/self-check.json` for results. On X11 the check also renders the 3D scene
+and reports `viewport_verified`. On a headless machine, run
+`QT_QPA_PLATFORM=xcb xvfb-run -a python -m spinslicer --self-check build/display-check`
+to include the 3D window or set `QT_QPA_PLATFORM=offscreen` to skip it.
+
+With a trusted SpinPrinter checkout next to this repository, run
+`python -m tools.check_spinprinter ../SpinPrinter` to check the HTTP protocol locally.
+The test uses simulated hardware and cancels the print request before confirmation.
+The [audit report in Russian](docs/validation/slicer-audit.ru.md) covers measured
+results, remaining limitations and checks on physical hardware.
 
 ## Releases
 

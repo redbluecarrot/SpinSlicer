@@ -89,7 +89,7 @@ Descarga los binarios desde [Releases](https://github.com/redbluecarrot/SpinSlic
 
 ### Entorno de desarrollo desde el código fuente
 
-SpinSlicer es compatible con Python 3.11 y 3.12.
+Las versiones de las dependencias de este proyecto requieren Python 3.12.
 
 ```bash
 python -m venv .venv
