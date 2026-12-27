@@ -4,7 +4,7 @@
 #define MyAppUserModelID "SpinSlicer.OpenCAL.Slicer"
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.8.4"
+  #define MyAppVersion "0.9.0"
 #endif
 
 #ifndef MyAppRelease

@@ -38,7 +38,7 @@ builds are on the [Releases page](https://github.com/redbluecarrot/SpinSlicer/re
 
 ## Features
 
-See the [release notes](docs/releases/) for what changed in each version.
+[What’s new in v0.9.0](docs/releases/v0.9.0.md) · [Earlier releases](docs/releases/)
 
 - **FastCAL engine:** the round vial makes every projection angle optically the
   same, so rays are traced for one angle and the problem splits into small
@@ -82,24 +82,24 @@ See the [release notes](docs/releases/) for what changed in each version.
 Download pre-built binaries directly from [Releases](https://github.com/redbluecarrot/SpinSlicer/releases):
 
 - **Windows 10 / 11:**
-  - **Installer:** Download and run `SpinSlicer-Setup-0.8.4.exe`
+  - **Installer:** Download and run `SpinSlicer-Setup-0.9.0.exe`
   - **Portable:** Download `SpinSlicer-windows-x64.zip`, extract and run `SpinSlicer.exe`
 - **Linux AppImage (universal):**
   ```bash
-  chmod +x SpinSlicer-0.8.4-x86_64.AppImage
-  ./SpinSlicer-0.8.4-x86_64.AppImage
+  chmod +x SpinSlicer-0.9.0-x86_64.AppImage
+  ./SpinSlicer-0.9.0-x86_64.AppImage
   ```
 - **Arch Linux / Manjaro:**
   ```bash
-  sudo pacman -U SpinSlicer-0.8.4-1-x86_64.pkg.tar.zst
+  sudo pacman -U SpinSlicer-0.9.0-1-x86_64.pkg.tar.zst
   ```
 - **Ubuntu / Debian / Mint:**
   ```bash
-  sudo apt install ./SpinSlicer-0.8.4-amd64.deb
+  sudo apt install ./SpinSlicer-0.9.0-amd64.deb
   ```
 - **Fedora / RHEL / openSUSE:**
   ```bash
-  sudo dnf install ./SpinSlicer-0.8.4-1.x86_64.rpm
+  sudo dnf install ./SpinSlicer-0.9.0-1.x86_64.rpm
   ```
 - **Generic Linux Portable:**
   ```bash
@@ -303,8 +303,11 @@ results, remaining limitations and checks on physical hardware.
 
 ## Releases
 
-To publish desktop builds, set the same version in `pyproject.toml` and
-`spinslicer/__init__.py`, then create and push the matching tag:
+Set the same version in `pyproject.toml`, `spinslicer/__init__.py`,
+`packaging/SpinSlicer.iss` and `CITATION.cff`. Update the download examples,
+project page and `docs/releases/vX.Y.Z.md`. Run **Build release artifacts**
+on the release branch with the tag field empty to test the packages. Once CI
+and the trial build pass, publish the tested commit with a matching tag.
 
 ```bash
 git tag vX.Y.Z
@@ -314,12 +317,14 @@ git push origin vX.Y.Z
 The `Build release artifacts` workflow publishes assets to the [GitHub Releases
 page](https://github.com/redbluecarrot/SpinSlicer/releases):
 
-- `SpinSlicer-windows-x64.zip` — contains `SpinSlicer.exe` for 64-bit Windows;
-- `SpinSlicer-Setup-<version>.exe` — per-user Windows installer with Start Menu
+- `SpinSlicer-windows-x64.zip` — contains `SpinSlicer.exe` for 64-bit Windows.
+- `SpinSlicer-Setup-<version>.exe` — per-user Windows installer with Start Menu.
   and optional desktop shortcuts;
-- `SpinSlicer.exe` — standalone Windows executable;
-- `SpinSlicer-linux-x64.tar.gz` — contains the portable 64-bit Linux executable;
-- `SpinSlicer-<version>-amd64.deb` — Debian/Ubuntu package;
+- `SpinSlicer.exe` — standalone Windows executable.
+- `SpinSlicer-linux-x64.tar.gz` — contains the portable 64-bit Linux executable.
+- `SpinSlicer-<version>-x86_64.AppImage` — AppImage for 64-bit Linux.
+- `SpinSlicer-<version>-1-x86_64.pkg.tar.zst` — Arch Linux package.
+- `SpinSlicer-<version>-amd64.deb` — Debian/Ubuntu package.
 - `SpinSlicer-<version>-1.x86_64.rpm` — Fedora/RHEL-compatible package.
 
 On Linux, unpack the archive and run `chmod +x SpinSlicer && ./SpinSlicer`.

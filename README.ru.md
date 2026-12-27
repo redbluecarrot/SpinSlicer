@@ -43,7 +43,7 @@ Lithography, CAL)**, одного из методов томографическ
 
 ## Возможности
 
-Что менялось в каждой версии — в [заметках о выпусках](docs/releases/).
+[Что нового в v0.9.0](docs/releases/v0.9.0.md) · [Предыдущие выпуски](docs/releases/)
 
 - **Три шага:** на «Модели» загрузите и разместите STL. На «Свете» рассчитайте кадры
   и проверьте форму детали, время засветки и предупреждения. На «Печати» отправьте
@@ -75,24 +75,24 @@ Lithography, CAL)**, одного из методов томографическ
 Скачайте готовые сборки со страницы [Releases](https://github.com/redbluecarrot/SpinSlicer/releases):
 
 - **Windows 10 / 11:**
-  - **Установщик:** скачайте и запустите `SpinSlicer-Setup-0.8.4.exe`
+  - **Установщик:** скачайте и запустите `SpinSlicer-Setup-0.9.0.exe`
   - **Портативная версия:** скачайте `SpinSlicer-windows-x64.zip`, распакуйте и запустите `SpinSlicer.exe`
 - **Linux AppImage (универсальный):**
   ```bash
-  chmod +x SpinSlicer-0.8.4-x86_64.AppImage
-  ./SpinSlicer-0.8.4-x86_64.AppImage
+  chmod +x SpinSlicer-0.9.0-x86_64.AppImage
+  ./SpinSlicer-0.9.0-x86_64.AppImage
   ```
 - **Arch Linux / Manjaro:**
   ```bash
-  sudo pacman -U SpinSlicer-0.8.4-1-x86_64.pkg.tar.zst
+  sudo pacman -U SpinSlicer-0.9.0-1-x86_64.pkg.tar.zst
   ```
 - **Ubuntu / Debian / Mint:**
   ```bash
-  sudo apt install ./SpinSlicer-0.8.4-amd64.deb
+  sudo apt install ./SpinSlicer-0.9.0-amd64.deb
   ```
 - **Fedora / RHEL / openSUSE:**
   ```bash
-  sudo dnf install ./SpinSlicer-0.8.4-1.x86_64.rpm
+  sudo dnf install ./SpinSlicer-0.9.0-1.x86_64.rpm
   ```
 - **Портативная сборка для Linux:**
   ```bash
@@ -381,8 +381,11 @@ HTTP-сервер и отменяет запрос до подтверждени
 
 ## Выпуски
 
-Для публикации сборок укажите одну версию в `pyproject.toml` и
-`spinslicer/__init__.py`, затем создайте и отправьте соответствующий тег:
+Укажите одну версию в `pyproject.toml`, `spinslicer/__init__.py`,
+`packaging/SpinSlicer.iss` и `CITATION.cff`. Обновите примеры установки,
+страницу проекта и заметки в `docs/releases/vX.Y.Z.md`. Для пробной сборки
+запустите **Build release artifacts** из ветки выпуска с пустым полем тега.
+Когда CI и пробная сборка пройдут, поставьте тег на проверенный коммит.
 
 ```bash
 git tag vX.Y.Z
@@ -392,11 +395,13 @@ git push origin vX.Y.Z
 Workflow `Build release artifacts` публикует файлы на [странице GitHub
 Releases](https://github.com/redbluecarrot/SpinSlicer/releases):
 
-- `SpinSlicer-windows-x64.zip` — содержит `SpinSlicer.exe` для 64-битной Windows;
-- `SpinSlicer-Setup-<version>.exe` — установщик Windows для пользователя с ярлыками в меню «Пуск» и, по желанию, на рабочем столе;
-- `SpinSlicer.exe` — автономный исполняемый файл Windows;
-- `SpinSlicer-linux-x64.tar.gz` — портативный 64-битный исполняемый файл Linux;
-- `SpinSlicer-<version>-amd64.deb` — пакет Debian/Ubuntu;
+- `SpinSlicer-windows-x64.zip` — содержит `SpinSlicer.exe` для 64-битной Windows.
+- `SpinSlicer-Setup-<version>.exe` — установщик Windows для пользователя с ярлыками в меню «Пуск» и, по желанию, на рабочем столе.
+- `SpinSlicer.exe` — автономный исполняемый файл Windows.
+- `SpinSlicer-linux-x64.tar.gz` — портативный 64-битный исполняемый файл Linux.
+- `SpinSlicer-<version>-x86_64.AppImage` — AppImage для 64-битного Linux.
+- `SpinSlicer-<version>-1-x86_64.pkg.tar.zst` — пакет Arch Linux.
+- `SpinSlicer-<version>-amd64.deb` — пакет Debian/Ubuntu.
 - `SpinSlicer-<version>-1.x86_64.rpm` — пакет, совместимый с Fedora/RHEL.
 
 В Linux распакуйте архив и выполните `chmod +x SpinSlicer && ./SpinSlicer`.

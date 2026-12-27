@@ -43,7 +43,7 @@ Si SpinSlicer te resulta útil, una ⭐ en GitHub ayuda a que otros lo encuentre
 
 ## Características
 
-Versión 0.8.4 — consulta las [notas de la versión](docs/releases/v0.8.4.md) (en inglés y ruso).
+Versión 0.9.0 — consulta las [notas de la versión](docs/releases/v0.9.0.md) (en inglés y ruso).
 
 - **Tres pasos:** *Modelo* (cargar, colocar y comprobar el STL), *Luz* (calcular los
   fotogramas) e *Impresión* (proyectar, guardar MP4 o PNG).
@@ -67,19 +67,19 @@ Versión 0.8.4 — consulta las [notas de la versión](docs/releases/v0.8.4.md) 
 Descarga los binarios desde [Releases](https://github.com/redbluecarrot/SpinSlicer/releases):
 
 - **Windows 10 / 11:**
-  - **Instalador:** descarga y ejecuta `SpinSlicer-Setup-0.8.4.exe`
+  - **Instalador:** descarga y ejecuta `SpinSlicer-Setup-0.9.0.exe`
   - **Portable:** descarga `SpinSlicer-windows-x64.zip`, extráelo y ejecuta `SpinSlicer.exe`
 - **Arch Linux / Manjaro:**
   ```bash
-  sudo pacman -U SpinSlicer-0.8.4-1-x86_64.pkg.tar.zst
+  sudo pacman -U SpinSlicer-0.9.0-1-x86_64.pkg.tar.zst
   ```
 - **Ubuntu / Debian / Mint:**
   ```bash
-  sudo apt install ./SpinSlicer-0.8.4-amd64.deb
+  sudo apt install ./SpinSlicer-0.9.0-amd64.deb
   ```
 - **Fedora / RHEL / openSUSE:**
   ```bash
-  sudo dnf install ./SpinSlicer-0.8.4-1.x86_64.rpm
+  sudo dnf install ./SpinSlicer-0.9.0-1.x86_64.rpm
   ```
 - **Linux portable genérico:**
   ```bash
@@ -209,8 +209,11 @@ GitHub Actions ejecuta las mismas comprobaciones en cada push y pull request.
 
 ## Versiones
 
-Para publicar compilaciones de escritorio descargables, actualiza la versión en
-`pyproject.toml` y crea y sube la etiqueta de versión correspondiente:
+Usa la misma versión en `pyproject.toml`, `spinslicer/__init__.py`,
+`packaging/SpinSlicer.iss` y `CITATION.cff`. Actualiza los ejemplos de instalación,
+la web del proyecto y `docs/releases/vX.Y.Z.md`. Prueba los paquetes con
+**Build release artifacts** desde la rama de la versión y deja vacío el campo
+de la etiqueta. Cuando pasen la CI y la compilación, etiqueta el commit probado.
 
 ```bash
 git tag vX.Y.Z
@@ -220,11 +223,13 @@ git push origin vX.Y.Z
 El workflow `Build release artifacts` publica los archivos en la [página de
 GitHub Releases](https://github.com/redbluecarrot/SpinSlicer/releases):
 
-- `SpinSlicer-windows-x64.zip` — contiene `SpinSlicer.exe` para Windows de 64 bits;
-- `SpinSlicer-Setup-<version>.exe` — instalador de Windows por usuario con accesos directos en el menú Inicio y, opcionalmente, en el escritorio;
-- `SpinSlicer.exe` — ejecutable independiente de Windows;
-- `SpinSlicer-linux-x64.tar.gz` — ejecutable portable de Linux de 64 bits;
-- `SpinSlicer-<version>-amd64.deb` — paquete Debian/Ubuntu;
+- `SpinSlicer-windows-x64.zip` — contiene `SpinSlicer.exe` para Windows de 64 bits.
+- `SpinSlicer-Setup-<version>.exe` — instalador de Windows por usuario con accesos directos en el menú Inicio y, opcionalmente, en el escritorio.
+- `SpinSlicer.exe` — ejecutable independiente de Windows.
+- `SpinSlicer-linux-x64.tar.gz` — ejecutable portable de Linux de 64 bits.
+- `SpinSlicer-<version>-x86_64.AppImage` — AppImage para Linux de 64 bits.
+- `SpinSlicer-<version>-1-x86_64.pkg.tar.zst` — paquete para Arch Linux.
+- `SpinSlicer-<version>-amd64.deb` — paquete Debian/Ubuntu.
 - `SpinSlicer-<version>-1.x86_64.rpm` — paquete compatible con Fedora/RHEL.
 
 En Linux, descomprime el archivo y ejecuta `chmod +x SpinSlicer && ./SpinSlicer`.

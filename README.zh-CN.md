@@ -41,7 +41,7 @@ SpinSlicer 为断层扫描式体积增材制造（VAM / CAL）准备打印：装
 
 ## 功能
 
-版本 0.8.4 —— 详见[发布说明](docs/releases/v0.8.4.md)（英文和俄文）。
+版本 0.9.0 —— 详见[发布说明](docs/releases/v0.9.0.md)（英文和俄文）。
 
 - **三个步骤：** *模型*（加载、摆放并检查 STL）、*光*（计算投影帧）、*打印*
   （投射到投影仪、保存 MP4 或 PNG）。
@@ -62,19 +62,19 @@ SpinSlicer 为断层扫描式体积增材制造（VAM / CAL）准备打印：装
 可直接从 [Releases](https://github.com/redbluecarrot/SpinSlicer/releases) 下载预编译程序：
 
 - **Windows 10 / 11：**
-  - **安装程序：** 下载并运行 `SpinSlicer-Setup-0.8.4.exe`
+  - **安装程序：** 下载并运行 `SpinSlicer-Setup-0.9.0.exe`
   - **便携版：** 下载 `SpinSlicer-windows-x64.zip`，解压后运行 `SpinSlicer.exe`
 - **Arch Linux / Manjaro：**
   ```bash
-  sudo pacman -U SpinSlicer-0.8.4-1-x86_64.pkg.tar.zst
+  sudo pacman -U SpinSlicer-0.9.0-1-x86_64.pkg.tar.zst
   ```
 - **Ubuntu / Debian / Mint：**
   ```bash
-  sudo apt install ./SpinSlicer-0.8.4-amd64.deb
+  sudo apt install ./SpinSlicer-0.9.0-amd64.deb
   ```
 - **Fedora / RHEL / openSUSE：**
   ```bash
-  sudo dnf install ./SpinSlicer-0.8.4-1.x86_64.rpm
+  sudo dnf install ./SpinSlicer-0.9.0-1.x86_64.rpm
   ```
 - **通用 Linux 便携版：**
   ```bash
@@ -187,7 +187,10 @@ GitHub Actions 会在 push 和 pull request 时运行相同的检查。
 
 ## 发布
 
-要发布可下载的桌面版本，请更新 `pyproject.toml` 中的版本号，然后创建并推送对应的版本标签：
+请在 `pyproject.toml`、`spinslicer/__init__.py`、`packaging/SpinSlicer.iss` 和
+`CITATION.cff` 中填写相同的版本号，并更新安装示例、项目网站和 `docs/releases/vX.Y.Z.md`。
+在发布分支上运行 **Build release artifacts**，将标签字段留空以试构建安装包。
+CI 和试构建均通过后，为已验证的提交创建并推送对应的标签。
 
 ```bash
 git tag vX.Y.Z
@@ -196,11 +199,13 @@ git push origin vX.Y.Z
 
 `Build release artifacts` 工作流会将产物发布到 [GitHub Releases 页面](https://github.com/redbluecarrot/SpinSlicer/releases)：
 
-- `SpinSlicer-windows-x64.zip` — 包含 64 位 Windows 的 `SpinSlicer.exe`；
-- `SpinSlicer-Setup-<version>.exe` — 按用户安装的 Windows 安装程序，带开始菜单和可选桌面快捷方式；
-- `SpinSlicer.exe` — 独立的 Windows 可执行文件；
-- `SpinSlicer-linux-x64.tar.gz` — 便携式 64 位 Linux 可执行文件；
-- `SpinSlicer-<version>-amd64.deb` — Debian/Ubuntu 软件包；
+- `SpinSlicer-windows-x64.zip` — 包含 64 位 Windows 的 `SpinSlicer.exe`。
+- `SpinSlicer-Setup-<version>.exe` — 按用户安装的 Windows 安装程序，带开始菜单和可选桌面快捷方式。
+- `SpinSlicer.exe` — 独立的 Windows 可执行文件。
+- `SpinSlicer-linux-x64.tar.gz` — 便携式 64 位 Linux 可执行文件。
+- `SpinSlicer-<version>-x86_64.AppImage` — 适用于 64 位 Linux 的 AppImage。
+- `SpinSlicer-<version>-1-x86_64.pkg.tar.zst` — Arch Linux 软件包。
+- `SpinSlicer-<version>-amd64.deb` — Debian/Ubuntu 软件包。
 - `SpinSlicer-<version>-1.x86_64.rpm` — 兼容 Fedora/RHEL 的软件包。
 
 在 Linux 上，解压归档后运行 `chmod +x SpinSlicer && ./SpinSlicer`。
