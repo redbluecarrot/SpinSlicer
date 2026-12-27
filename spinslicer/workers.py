@@ -8,12 +8,16 @@ Qt-сигналы — без ручных queue.Queue и after()-поллинг�
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import math
 import os
+import subprocess
 import sys
 import tempfile
 import threading
 import traceback
+from concurrent.futures import CancelledError
 from pathlib import Path
 from typing import Any, List, Optional, Sequence, Tuple, Union
 
@@ -24,17 +28,20 @@ from PyQt6.QtCore import QThread, pyqtSignal
 from spinslicer.constants import (
     MAX_FRAME_DIMENSION,
     MAX_FRAME_TOTAL_PIXELS,
+    MAX_METADATA_FILE_BYTES,
     MAX_NUM_FRAMES,
     MAX_VIDEO_PREVIEW_BYTES,
 )
-from spinslicer.frame_io import FrameRepository
+from spinslicer.frame_io import (
+    FrameRepository,
+    FrameSetInfo,
+    VerifiedFrame,
+    preview_size,
+    read_frame_bytes,
+    sha256_file,
+)
 from spinslicer.slicing_engine import SliceCancelled, SliceParams, SlicingEngine
 from spinslicer.validation import ValidationError, validate_mesh_geometry, validate_stl_path
-
-# Верхняя граница стороны кадра при сборке видео в памяти — защита от
-# многогигабайтного потребления RAM на длинных сериях в высоком разрешении.
-# Влияет и на предпросмотр, и на экспортируемый MP4 (кадры переиспользуются).
-VIDEO_PREVIEW_MAX_DIM = 960  # preview copies only; the print screen knows the true frame size
 
 
 class LoadMeshWorker(QThread):
@@ -56,7 +63,14 @@ class LoadMeshWorker(QThread):
             validate_stl_path(self.path)
             if self._cancel_event.is_set():
                 return
+            # Bind the manifest to the file at import time. A user can edit or
+            # remove the source after loading it without changing our mesh.
+            before = os.stat(self.path)
+            digest = sha256_file(self.path)
             loaded = trimesh.load(self.path, force="mesh")
+            after = os.stat(self.path)
+            if (before.st_size, before.st_mtime_ns) != (after.st_size, after.st_mtime_ns):
+                raise ValidationError("Файл STL изменился при загрузке. Открой его ещё раз.")
             mesh = loaded.dump(concatenate=True) if isinstance(loaded, trimesh.Scene) else loaded
             if not isinstance(mesh, trimesh.Trimesh):
                 raise ValueError("Не удалось загрузить корректную триангуляцию.")
@@ -67,6 +81,7 @@ class LoadMeshWorker(QThread):
             # Строгое геометрическое центрирование по bounding box —
             # ModelNode дальше работает только со сдвигом/масштабом поверх этого.
             mesh.apply_translation(-mesh.bounding_box.centroid)
+            mesh.metadata["spinslicer_source_sha256"] = digest
             try:
                 # Build the viewport copy here, off the UI thread.
                 from spinslicer.viewport import prepare_display_mesh
@@ -101,6 +116,9 @@ class GenerationWorker(QThread):
         self.manifest_context = manifest_context or {}
         self.calibration = calibration
         self._cancel_event = threading.Event()
+        self._stop_lock = threading.Lock()
+        self._child: subprocess.Popen[str] | None = None
+        self._stop_timer: threading.Timer | None = None
 
     def request_cancel(self) -> None:
         self._cancel_event.set()
@@ -110,12 +128,37 @@ class GenerationWorker(QThread):
                 open(flag, "w").close()
             except OSError:
                 pass
+        self._schedule_stop()
+
+    def _schedule_stop(self) -> None:
+        # A blocked import or native library cannot poll the cancellation flag.
+        # Allow cooperative cleanup before stopping just this job's subprocess.
+        # The GUI thread may itself be waiting in JobController.shutdown().
+        with self._stop_lock:
+            if self._child is not None and self._stop_timer is None:
+                self._stop_timer = threading.Timer(2.0, self._stop_child, args=(self._child,))
+                self._stop_timer.daemon = True
+                self._stop_timer.start()
+
+    @staticmethod
+    def _stop_child(process: subprocess.Popen[str]) -> None:
+        try:
+            if process.poll() is None:
+                process.kill()
+        except OSError:
+            pass
 
     def run(self) -> None:
-        if os.environ.get("SPINSLICER_INPROCESS") == "1":
+        if self._cancel_event.is_set():
+            self.cancelled.emit()
+        elif os.environ.get("SPINSLICER_INPROCESS") == "1":
             self._run_in_process()
         else:
-            self._run_child()
+            try:
+                with tempfile.TemporaryDirectory(prefix="spinslicer-job-", ignore_cleanup_errors=True) as workdir:
+                    self._run_child(workdir)
+            except Exception as exc:
+                self.failed.emit(f"{exc}\n{traceback.format_exc(limit=6)}")
 
     def _run_in_process(self) -> None:
         try:
@@ -127,7 +170,10 @@ class GenerationWorker(QThread):
                 manifest_context=self.manifest_context,
                 calibration=self.calibration,
             )
-            self.finished_ok.emit(num_frames, out_dir)
+            if self._cancel_event.is_set():
+                self.cancelled.emit()
+            else:
+                self.finished_ok.emit(num_frames, out_dir)
         except SliceCancelled:
             self.cancelled.emit()
         except Exception as exc:
@@ -140,22 +186,20 @@ class GenerationWorker(QThread):
         script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "engine_process.py")
         return [sys.executable, script, job, flag]
 
-    def _run_child(self) -> None:
+    def _run_child(self, workdir: str) -> None:
         """The engine in its own process: the UI keeps the GIL to itself and stays fluid."""
-        import json
         import pickle
-        import subprocess
 
-        workdir = tempfile.mkdtemp(prefix="spinslicer-job-")
         job = os.path.join(workdir, "job.pkl")
         self._cancel_flag = os.path.join(workdir, "cancel")
-        if self._cancel_event.is_set():
-            open(self._cancel_flag, "w").close()
         process = None
         try:
             with open(job, "wb") as handle:
                 pickle.dump((self.mesh, self.params, self.manifest_context, self.calibration), handle,
                             protocol=pickle.HIGHEST_PROTOCOL)
+            if self._cancel_event.is_set():
+                self.cancelled.emit()
+                return
             flags = 0
             if sys.platform == "win32":
                 flags = 0x08000000 | 0x00004000   # no console window, below-normal priority
@@ -163,6 +207,10 @@ class GenerationWorker(QThread):
                                        stderr=subprocess.DEVNULL, text=True, encoding="utf-8",
                                        errors="replace",  # native libraries may print to fd 1
                                        creationflags=flags, bufsize=1)
+            with self._stop_lock:
+                self._child = process
+            if self._cancel_event.is_set():
+                self._schedule_stop()
             assert process.stdout is not None
             outcome: dict[str, Any] = {}
             for line in process.stdout:
@@ -178,28 +226,45 @@ class GenerationWorker(QThread):
                 else:
                     outcome = event
             process.wait()
-            if "done" in outcome:
+            if "cancelled" in outcome or self._cancel_event.is_set():
+                self.cancelled.emit()
+            elif "done" in outcome:
                 n, out_dir = outcome["done"]
                 self.finished_ok.emit(int(n), str(out_dir))
-            elif "cancelled" in outcome or self._cancel_event.is_set():
-                self.cancelled.emit()
             else:
                 self.failed.emit(str(outcome.get("error") or f"Процесс расчёта завершился с кодом {process.returncode}."))
-        except Exception as exc:
-            self.failed.emit(f"{exc}\n{traceback.format_exc(limit=6)}")
         finally:
-            if process is not None and process.poll() is None:
-                process.kill()
+            with self._stop_lock:
+                self._child = None
+                if self._stop_timer is not None:
+                    self._stop_timer.cancel()
+                    self._stop_timer = None
+            if process is not None:
+                self._stop_child(process)
                 process.wait()
-            for name in (job, self._cancel_flag):
-                try:
-                    os.remove(name)
-                except OSError:
-                    pass
-            try:
-                os.rmdir(workdir)
-            except OSError:
-                pass
+                if process.stdout is not None:
+                    process.stdout.close()
+
+
+def decode_frame(path: str, expected_hash: str | None = None) -> np.ndarray:
+    """Decode the exact bytes that passed validation, including on non-ASCII Windows paths."""
+    file = Path(path)
+    try:
+        data = read_frame_bytes(file)
+    except (OSError, ValidationError) as exc:
+        raise ValidationError(f"Файл кадра недоступен: {file.name}.") from exc
+    if expected_hash and hashlib.sha256(data).hexdigest() != expected_hash:
+        raise ValidationError(f"Кадр изменился: {file.name}. Пересчитай свет.")
+    return _decode_png(data, file)
+
+
+def _decode_png(data: bytes, file: Path) -> np.ndarray:
+    import cv2
+
+    image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_GRAYSCALE)
+    if image is None:
+        raise ValidationError(f"Не удалось декодировать кадр {file.name}.")
+    return image
 
 
 class VideoAssembleWorker(QThread):
@@ -214,6 +279,7 @@ class VideoAssembleWorker(QThread):
     def __init__(self, frames_dir: str, parent=None):
         super().__init__(parent)
         self.frames_dir = frames_dir
+        self.frame_set: Optional[FrameSetInfo] = None
         self._cancel_event = threading.Event()
 
     def request_cancel(self) -> None:
@@ -229,42 +295,21 @@ class VideoAssembleWorker(QThread):
             return
 
         try:
-            frame_set = FrameRepository.validate(self.frames_dir)
-            paths = frame_set.paths
-
             frames: List[np.ndarray] = []
-            target_shape: Optional[Tuple[int, int]] = None  # (h, w) по первому кадру
-            report_step = max(1, len(paths) // 30)
             preview_bytes = 0
 
-            for i, path in enumerate(paths):
+            def preview(frame: VerifiedFrame) -> None:
+                nonlocal preview_bytes
                 if self._cancel_event.is_set():
-                    self.cancelled.emit()
-                    return
-                img = cv2.imread(path, cv2.IMREAD_GRAYSCALE)
-                if img is None:
-                    raise ValidationError(f"Не удалось декодировать кадр {Path(path).name}.")
-                if img.ndim != 2 or img.shape[:2] != (frame_set.height, frame_set.width):
+                    raise CancelledError()
+                img = _decode_png(frame.data, frame.path)
+                if img.ndim != 2 or img.shape[::-1] != frame.size:
                     raise ValidationError(
-                        f"Размер кадра изменился во время чтения: {Path(path).name}."
+                        f"Размер кадра изменился во время чтения: {frame.path.name}."
                     )
-                h, w = img.shape[:2]
-                max_dim = max(h, w)
-                if max_dim > VIDEO_PREVIEW_MAX_DIM:
-                    scale = VIDEO_PREVIEW_MAX_DIM / max_dim
-                    img = cv2.resize(img, (max(int(w * scale), 1), max(int(h * scale), 1)),
-                                      interpolation=cv2.INTER_AREA)
-
-                if target_shape is None:
-                    target_shape = img.shape[:2]
-                elif img.shape[:2] != target_shape:
-                    # Кадр другого размера — обычно "хвост" от генерации с
-                    # другими параметрами (см. проверку метаданных выше).
-                    # Приводим к размеру первого кадра: иначе видео дёргается,
-                    # а cv2.VideoWriter при экспорте требует одинаковый размер
-                    # каждого кадра и на несовпадении либо тихо портит файл,
-                    # либо падает.
-                    img = cv2.resize(img, (target_shape[1], target_shape[0]), interpolation=cv2.INTER_AREA)
+                target_size = preview_size(*frame.size)
+                if target_size != frame.size:
+                    img = cv2.resize(img, target_size, interpolation=cv2.INTER_AREA)
 
                 contiguous_img = np.ascontiguousarray(img)
                 preview_bytes += contiguous_img.nbytes
@@ -275,19 +320,26 @@ class VideoAssembleWorker(QThread):
 
                 frames.append(contiguous_img)
 
-                if i % report_step == 0:
-                    self.progress.emit(i / len(paths), f"Загрузка кадра {i}/{len(paths)}...")
+                if frame.index % max(1, frame.count // 30) == 0:
+                    self.progress.emit(len(frames) / frame.count, f"Загрузка кадра {len(frames)}/{frame.count}...")
+                if self._cancel_event.is_set():
+                    raise CancelledError()
 
-            if not frames:
-                raise ValueError("Не удалось прочитать ни одного кадра.")
-
+            if self._cancel_event.is_set():
+                raise CancelledError()
+            frame_set = FrameRepository.validate(self.frames_dir, on_frame=preview)
+            if self._cancel_event.is_set():
+                raise CancelledError()
+            self.frame_set = frame_set
             self.finished_ok.emit(frames)
+        except CancelledError:
+            self.cancelled.emit()
         except Exception as exc:
             self.failed.emit(f"{exc}\n{traceback.format_exc(limit=4)}")
 
 
-# H.264 quality of the exported MP4: near-lossless for smooth gray projections while
-# still playing on ordinary yuv420p decoders.
+# Standalone MP4 stays compatible with ordinary players. The .spin decoder uses
+# FFmpeg, so we can use x264 lossless mode to preserve the actual exposure values.
 H264_CRF = 10
 
 # Gray bars that cover both ends of the range (0-16 and 235-255 are where a player that
@@ -324,6 +376,47 @@ def _ffmpeg_executable() -> Optional[str]:
         return shutil.which("ffmpeg")
 
 
+def _publish_video(temporary: str, target: Path, comment: str | None, *, needs_sidecar: bool) -> None:
+    """SpinPi prefers an adjacent .spin.json to the tag, even after re-encoding with H.264."""
+    from spinslicer.spin_format import MP4_TAG_FORMAT
+
+    sidecar = target.with_suffix(".spin.json")
+    previous = None
+    if sidecar.exists() or sidecar.is_symlink():
+        try:
+            if (not comment or sidecar.is_symlink() or not sidecar.is_file()
+                    or sidecar.stat().st_size > MAX_METADATA_FILE_BYTES):
+                raise ValueError()
+            previous = sidecar.read_bytes()
+            old = json.loads(previous)
+            if not isinstance(old, dict) or old.get("format") != MP4_TAG_FORMAT:
+                raise ValueError()
+        except (ValueError, RecursionError, OSError) as exc:
+            raise ValidationError(f"Рядом уже есть {sidecar.name}. Выбери другое имя видео.") from exc
+    if not comment or (not needs_sidecar and previous is None):
+        os.replace(temporary, target)
+        return
+
+    def save_plan(data: bytes) -> None:
+        fd, path = tempfile.mkstemp(prefix=".spinslicer-", suffix=".json", dir=target.parent)
+        try:
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(data)
+            os.replace(path, sidecar)
+        finally:
+            Path(path).unlink(missing_ok=True)
+
+    save_plan(comment.encode("utf-8"))
+    try:
+        os.replace(temporary, target)
+    except OSError:
+        if previous is None:
+            sidecar.unlink(missing_ok=True)
+        else:
+            save_plan(previous)
+        raise
+
+
 class VideoExportWorker(QThread):
     """Encodes frames into an MP4 for the projector: H.264 via ffmpeg, full gray range.
 
@@ -338,11 +431,14 @@ class VideoExportWorker(QThread):
 
     def __init__(self, frames: Sequence[Union[np.ndarray, str]], fps: float, out_path: str,
                  parent=None, video_range: str = "full", canvas: Optional[Any] = None,
-                 lut: Optional[np.ndarray] = None, comment: Optional[str] = None):
+                 lut: Optional[np.ndarray] = None, comment: Optional[str] = None,
+                 png_sha256: tuple[str, ...] = (), for_spin: bool = False):
         super().__init__(parent)
         self.frames = frames
         # JSON print plan for the MP4 ``comment`` tag (spin_format.mp4_comment), read by SpinPi.
         self.comment = comment
+        self.png_sha256 = png_sha256
+        self.for_spin = for_spin
         # Gray → gray table (projector brightness, video_tab.brightness_lut) or None.
         self.lut = lut
         # projector_canvas.CanvasGeometry: place every frame 1:1 on the projector's
@@ -356,45 +452,36 @@ class VideoExportWorker(QThread):
     def request_cancel(self) -> None:
         self._cancel_event.set()
 
-    @staticmethod
-    def _load(item: Union[np.ndarray, str]) -> np.ndarray:
+    def _load(self, item: Union[np.ndarray, str], index: int = 0) -> np.ndarray:
         if isinstance(item, np.ndarray):
             return item
-        import cv2
-
-        image = cv2.imread(str(item), cv2.IMREAD_GRAYSCALE)
-        if image is None:
-            raise ValidationError(f"Не удалось прочитать кадр {Path(str(item)).name}.")
-        return image
+        return decode_frame(str(item), self.png_sha256[index] if self.png_sha256 else None)
 
     def _feed(self, write: Any, size: Tuple[int, int]) -> bool:
-        """Every frame, resized to `size` (w, h) when needed, into `write`; False if cancelled."""
-        import cv2
-
+        """Send pixels one-to-one. A different frame size invalidates the plan."""
         total = len(self.frames)
         report_step = max(1, total // 30)
         for i, item in enumerate(self.frames):
             if self._cancel_event.is_set():
                 return False
-            frame = self._load(item)
+            frame = self._load(item, i)
             if frame.ndim != 2:
                 raise ValueError("Кадры для экспорта должны быть grayscale-массивами.")
+            if frame.shape != self._source_shape:
+                raise ValidationError(f"Размер кадра {i + 1} изменился. Пересчитай свет.")
             if self.lut is not None:
                 frame = self.lut[np.asarray(frame, dtype=np.uint8)]
             if self.canvas is not None:
                 from spinslicer.projector_canvas import compose
                 frame = compose(frame, self.canvas)
             if (frame.shape[1], frame.shape[0]) != size:
-                frame = cv2.resize(frame, size, interpolation=cv2.INTER_AREA)
+                raise ValidationError("Размер кадра не совпадает с размером видео.")
             write(np.ascontiguousarray(frame, dtype=np.uint8))
             if i % report_step == 0:
                 self.progress.emit(i / total, f"Кодирование кадра {i}/{total}...")
         return True
 
     def _encode_h264(self, ffmpeg: str, path: str, w: int, h: int) -> bool:
-        import subprocess
-        import sys
-
         command = [
             ffmpeg, "-y", "-hide_banner", "-loglevel", "error",
             "-f", "rawvideo", "-pix_fmt", "gray", "-s", f"{w}x{h}", "-r", repr(float(self.fps)),
@@ -403,7 +490,8 @@ class VideoExportWorker(QThread):
             # Full range keeps black at 0 and white at 255; limited range would light the
             # whole vial at 16/255 and lose 36 gray levels. The pc flag tells players.
             "-vf", f"pad=ceil(iw/2)*2:ceil(ih/2)*2,scale=in_range=full:out_range={self.video_range}",
-            "-c:v", "libx264", "-preset", "medium", "-crf", str(H264_CRF), "-pix_fmt", "yuv420p",
+            "-c:v", "libx264", "-preset", "medium", "-crf", "0" if self.for_spin else str(H264_CRF),
+            "-pix_fmt", "yuv420p",
             "-color_range", "pc" if self.video_range == "full" else "tv",
         ]
         if self.comment:
@@ -447,21 +535,28 @@ class VideoExportWorker(QThread):
         try:
             if not self.frames:
                 raise ValueError("Нет кадров для сохранения.")
+            if self.png_sha256 and len(self.png_sha256) != len(self.frames):
+                raise ValidationError("Число кадров не совпадает с планом.")
             if not math.isfinite(float(self.fps)) or not 0.1 <= self.fps <= 240.0:
                 raise ValidationError("FPS должен быть конечным числом от 0.1 до 240.")
             if len(self.frames) > MAX_NUM_FRAMES:
                 raise ValidationError("Слишком много кадров для экспорта.")
             if self.video_range not in ("full", "limited"):
                 raise ValidationError("video_range must be 'full' or 'limited'.")
+            if self.for_spin and self.video_range != "full":
+                raise ValidationError("Для .spin нужен полный диапазон яркости от 0 до 255.")
             first = self._load(self.frames[0])
             if first.ndim != 2:
                 raise ValueError("Кадры для экспорта должны быть grayscale-массивами.")
             h, w = first.shape[:2]
+            self._source_shape = (h, w)
             if not h or not w or h > MAX_FRAME_DIMENSION or w > MAX_FRAME_DIMENSION:
                 raise ValidationError("Размер кадра для экспорта выходит за лимит.")
             if h * w * len(self.frames) > MAX_FRAME_TOTAL_PIXELS:
                 raise ValidationError("Суммарный размер кадров превышает лимит экспорта.")
             if self.canvas is not None:
+                if not self.canvas.fits(w, h):
+                    raise ValidationError("Часть кадра за пределами экрана. Проверь разрешение и сдвиг.")
                 # Frames are streamed one by one, so only the screen size is limited here.
                 w, h = int(self.canvas.width), int(self.canvas.height)
                 if not 16 <= w <= MAX_FRAME_DIMENSION or not 16 <= h <= MAX_FRAME_DIMENSION:
@@ -479,6 +574,8 @@ class VideoExportWorker(QThread):
             ffmpeg = _ffmpeg_executable()
             if ffmpeg is not None:
                 done = self._encode_h264(ffmpeg, temporary_path, w, h)
+            elif self.for_spin:
+                raise ValidationError("Для файла .spin нужен ffmpeg с кодеком H.264. Установи imageio-ffmpeg.")
             else:
                 self.progress.emit(0.0, "ffmpeg недоступен: MP4 пишется кодеком mp4v с потерей качества.")
                 fourcc = getattr(cv2, "VideoWriter_fourcc")(*"mp4v")
@@ -488,15 +585,13 @@ class VideoExportWorker(QThread):
                 done = self._feed(lambda frame: writer.write(cv2.cvtColor(frame, cv2.COLOR_GRAY2BGR)), (w, h))
                 writer.release()
                 writer = None
-            if not done:
+            if not done or self._cancel_event.is_set():
                 self.cancelled.emit()
                 return
-            os.replace(temporary_path, output_path)
+            if not os.path.getsize(temporary_path):
+                raise ValidationError("Кодировщик вернул пустое видео.")
+            _publish_video(temporary_path, output_path, self.comment, needs_sidecar=ffmpeg is None)
             published = True
-            if self.comment and ffmpeg is None:
-                # mp4v cannot carry the tag: SpinPi also reads <name>.spin.json beside the video.
-                sidecar = output_path.with_suffix(".spin.json")
-                sidecar.write_text(self.comment, encoding="utf-8")
             self.finished_ok.emit(str(output_path))
         except Exception as exc:
             self.failed.emit(f"{exc}\n{traceback.format_exc(limit=4)}")

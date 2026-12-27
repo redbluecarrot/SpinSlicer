@@ -16,6 +16,7 @@ the top and bottom of the part.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 
 import numpy as np
@@ -23,6 +24,52 @@ import numpy as np
 RESOLUTIONS: tuple[tuple[int, int], ...] = ((1024, 768), (1280, 720), (1280, 800), (1920, 1080), (2560, 1440))
 # the list before 1280x800 (SpinPrinter's default projector) came in: settings saved as an index into it
 RESOLUTIONS_V2: tuple[tuple[int, int], ...] = ((1024, 768), (1280, 720), (1920, 1080), (2560, 1440))
+
+
+def whole_turn_fps(frames: int, speed: float, duration_s: float) -> float:
+    """Estimate SpinPi's angle-mode rate before printer-specific dose corrections.
+
+    At a fixed exposure the nearest whole turn can require slightly faster
+    playback. SpinPi allows a 20% speed trim. Its /api/plan remains authoritative.
+    """
+    nominal = frames * speed / 360
+    turns = duration_s * speed / 360
+    if not math.isfinite(turns) or turns <= 0:
+        return nominal
+    rounded = max(1, math.ceil(turns - 0.5))
+    if abs(rounded / turns - 1) <= 0.2 + 1e-9 and 1 <= rounded * 60 / duration_s <= 30:
+        return frames * rounded / duration_s
+    return nominal
+
+
+def recommended_speed(frames: int, speed: float, hz: float, duration_s: float = 0.0) -> int | None:
+    """Nearest whole °/s with equal refresh counts per frame, within SpinPi's 1–30 RPM.
+
+    The speed control works in whole degrees per second. A recommendation is
+    optional: a different speed trim may be applied later by the printer.
+    """
+    if frames <= 0 or speed <= 0 or hz <= 0:
+        return None
+    upper = min(180, math.floor(360 * min(hz, 240) / frames))
+    if upper < 6:
+        return None
+
+    def uniform(degrees: float) -> bool:
+        refreshes = hz * 360 / (degrees * frames)
+        return refreshes >= 1 and math.isclose(refreshes, round(refreshes), abs_tol=1e-9)
+
+    def playable(degrees: float) -> bool:
+        return 6 <= degrees <= upper and whole_turn_fps(frames, degrees, duration_s) <= hz + 1e-9
+
+    legal = playable(speed)
+    if legal and uniform(speed):
+        return None
+    options = [n for n in range(6, upper + 1) if playable(n)]
+    nearest = min((n for n in options if uniform(n)), key=lambda n: abs(n - speed), default=None)
+    if not legal:
+        return nearest or min(options, key=lambda n: abs(n - speed), default=None)
+    # Do not suggest a large speed change merely to improve display cadence.
+    return nearest if nearest and abs(nearest - speed) <= speed / 2 else None
 
 
 @dataclass(frozen=True)

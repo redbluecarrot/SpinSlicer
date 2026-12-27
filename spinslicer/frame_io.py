@@ -3,17 +3,20 @@
 The original application treated every directory containing ``frame_*.png``
 as a complete job.  This module keeps that legacy format readable while
 adding run-scoped directories, atomic JSON writes, manifests, and bounded
-frame-set inspection before any expensive decoding.
+inspection of each frame before decoding.
 """
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import math
 import os
 import re
+import stat
 import tempfile
 import uuid
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,7 +25,6 @@ from typing import Any, Optional
 from PIL import Image
 
 from spinslicer.constants import (
-    MAX_ESTIMATED_MEMORY_BYTES,
     MAX_FRAME_DIMENSION,
     MAX_FRAME_FILE_BYTES,
     MAX_FRAME_TOTAL_BYTES,
@@ -32,10 +34,12 @@ from spinslicer.constants import (
     MAX_METADATA_FILE_BYTES,
     MAX_NUM_FRAMES,
     MAX_OUTPUT_RESOLUTION,
+    MAX_VIDEO_PREVIEW_BYTES,
     MIN_GRID_RESOLUTION,
     MIN_NUM_FRAMES,
     MIN_OUTPUT_RESOLUTION,
 )
+from spinslicer.print_plan import validate_print_plan
 from spinslicer.validation import (
     ValidationError,
     ensure_directory,
@@ -46,6 +50,7 @@ META_FILENAME = "slice_meta.json"
 MANIFEST_FILENAME = "manifest.json"
 MANIFEST_SCHEMA_VERSION = 1
 LEGACY_GRID_RES = 112
+VIDEO_PREVIEW_MAX_DIM = 960
 _FRAME_NAME = re.compile(r"^frame_\d+\.png$")
 
 
@@ -82,6 +87,16 @@ class GenerationManifest:
     generated_at: str = ""
 
 
+@dataclass(frozen=True, slots=True)
+class VerifiedFrame:
+    """A single verified PNG. The whole run is usable only after validate returns."""
+    path: Path
+    data: bytes
+    size: tuple[int, int]
+    index: int
+    count: int
+
+
 @dataclass(frozen=True)
 class FrameSetInfo:
     paths: list[str]
@@ -93,6 +108,15 @@ class FrameSetInfo:
     grid_res: int
     nz: int
     meta: Optional[SliceMeta] = None
+    png_sha256: tuple[str, ...] = ()
+
+
+def preview_size(width: int, height: int) -> tuple[int, int]:
+    """Stored preview copies are uint8, with the original aspect ratio."""
+    side = max(width, height)
+    if side <= VIDEO_PREVIEW_MAX_DIM:
+        return width, height
+    return max(1, width * VIDEO_PREVIEW_MAX_DIM // side), max(1, height * VIDEO_PREVIEW_MAX_DIM // side)
 
 
 def _atomic_json_write(path: Path, payload: dict[str, Any]) -> None:
@@ -224,6 +248,11 @@ def _validate_manifest(manifest: GenerationManifest) -> None:
         manifest.generated_at, str
     ):
         raise ValidationError("Manifest payload fields are invalid.")
+    if "print_plan" in manifest.slice_parameters:
+        try:
+            validate_print_plan(manifest.slice_parameters["print_plan"])
+        except (ValueError, OverflowError) as exc:
+            raise ValidationError(str(exc)) from exc
     if not isinstance(manifest.machine_profile, dict):
         raise ValidationError("Manifest machine_profile must be an object.")
     if not isinstance(manifest.resin_profile, dict):
@@ -231,6 +260,11 @@ def _validate_manifest(manifest: GenerationManifest) -> None:
     if not isinstance(manifest.frame_schedule, dict):
         raise ValidationError("Manifest frame_schedule must be an object.")
     schedule = manifest.frame_schedule
+    if "png_sha256" in schedule:
+        hashes = schedule["png_sha256"]
+        if (not isinstance(hashes, list) or len(hashes) != manifest.frame_count
+                or not all(isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)):
+            raise ValidationError("Manifest PNG hashes must match the frame count.")
     raw_angles = schedule.get("angles_deg")
     if raw_angles is not None:
         if not isinstance(raw_angles, list) or len(raw_angles) != manifest.frame_count:
@@ -292,7 +326,7 @@ def load_manifest(out_dir: str) -> Optional[GenerationManifest]:
         manifest = GenerationManifest(**raw)
         _validate_manifest(manifest)
         return manifest
-    except (OSError, json.JSONDecodeError, TypeError, ValueError) as exc:
+    except (OSError, json.JSONDecodeError, TypeError, ValueError, RecursionError, OverflowError) as exc:
         raise ValidationError(f"Invalid {MANIFEST_FILENAME}: {exc}") from exc
 
 
@@ -307,6 +341,22 @@ def sha256_file(path: str, chunk_size: int = 1024 * 1024) -> str:
 def _is_link(path: Path) -> bool:
     is_junction = getattr(os.path, "isjunction", lambda value: False)
     return path.is_symlink() or os.path.islink(str(path)) or bool(is_junction(str(path)))
+
+
+def read_frame_bytes(path: Path) -> bytes:
+    """Bound the read and check the file type using one metadata lookup."""
+    info = path.lstat()
+    if stat.S_ISLNK(info.st_mode):
+        raise ValidationError("Linked frame files are not supported for safety.")
+    if not stat.S_ISREG(info.st_mode):
+        raise ValidationError(f"Frame entry is not a regular file: {path.name}.")
+    if not 0 < info.st_size <= MAX_FRAME_FILE_BYTES:
+        raise ValidationError(f"Invalid frame size: {path.name}.")
+    with path.open("rb") as handle:
+        data = handle.read(info.st_size + 1)
+    if len(data) != info.st_size:
+        raise ValidationError(f"Frame changed during validation: {path.name}.")
+    return data
 
 
 def _matching_entries(directory: Path, limit: int | None = None) -> list[Path]:
@@ -345,7 +395,7 @@ class FrameRepository:
         latest_complete_run: Optional[Path] = None
         latest_mtime_ns = -1
         for child in candidate.iterdir():
-            if not child.is_dir() or not child.name.startswith("run-") or _is_link(child):
+            if not child.name.startswith("run-") or not child.is_dir() or _is_link(child):
                 continue
             try:
                 manifest = load_manifest(str(child))
@@ -360,18 +410,13 @@ class FrameRepository:
             if mtime_ns > latest_mtime_ns:
                 latest_complete_run = child
                 latest_mtime_ns = mtime_ns
-        if latest_complete_run is not None:
-            return latest_complete_run
-
-        # Legacy compatibility: a flat output_frames/ directory is accepted
-        # only when no completed run is available to supersede it.
-        direct = _matching_entries(candidate, limit=1)
-        if direct:
-            return candidate
-        return candidate
+        # A legacy, flat frame directory has no completed subdirectories.
+        return latest_complete_run or candidate
 
     @staticmethod
-    def validate(frames_dir: str, require_complete: bool = True) -> FrameSetInfo:
+    def validate(frames_dir: str, require_complete: bool = True, *,
+                 on_frame: Callable[[VerifiedFrame], None] | None = None) -> FrameSetInfo:
+        """Validate all originals. A preview can consume each checked buffer in this pass."""
         directory = FrameRepository.resolve_directory(frames_dir)
         manifest = load_manifest(str(directory))
         is_run_directory = directory.name.startswith("run-")
@@ -380,12 +425,6 @@ class FrameRepository:
                 raise ValidationError("The selected generation is not complete.")
 
         entries = _matching_entries(directory, limit=MAX_NUM_FRAMES + 1)
-        linked = [entry for entry in entries if _is_link(entry)]
-        if linked:
-            raise ValidationError("Linked frame files are not supported for safety.")
-        non_files = [entry for entry in entries if not entry.is_file()]
-        if non_files:
-            raise ValidationError(f"Frame entry is not a regular file: {non_files[0].name}.")
         paths = [str(entry) for entry in entries]
         if not paths:
             raise ValidationError(f"No frame_*.png files found in {directory}.")
@@ -415,21 +454,25 @@ class FrameRepository:
             if {Path(path).name for path in paths} != expected_names:
                 raise ValidationError("Complete runs must contain contiguous frame names.")
 
+        expected = manifest.frame_schedule.get("png_sha256") if manifest else None
+        hashes = []
         width = height = 0
-        total_pixels = 0
+        estimated_bytes = 0
         total_bytes = 0
-        for path_string in paths:
-            path = Path(path_string)
-            file_size = path.stat().st_size
-            if file_size > MAX_FRAME_FILE_BYTES:
-                raise ValidationError(f"Frame is too large: {path.name}.")
-            total_bytes += file_size
+        for index, path in enumerate(entries):
+            data = read_frame_bytes(path)
+            total_bytes += len(data)
             if total_bytes > MAX_FRAME_TOTAL_BYTES:
                 raise ValidationError("Total encoded frame-set size exceeds the limit.")
+            # Hash the same bytes Pillow checks. The manifest binds each angle to its
+            # original PNG, including when a replacement has the right dimensions.
+            hashes.append(hashlib.sha256(data).hexdigest())
+            if expected is not None and hashes[-1] != expected[index]:
+                raise ValidationError(f"Frame differs from the calculated projection: {path.name}.")
             try:
-                with Image.open(path) as image:
-                    image.verify()
+                with Image.open(io.BytesIO(data), formats=["PNG"]) as image:
                     current_width, current_height = image.size
+                    image.verify()
             except Exception as exc:
                 raise ValidationError(f"Invalid PNG frame {path.name}: {exc}") from exc
             if current_width <= 0 or current_height <= 0:
@@ -438,11 +481,18 @@ class FrameRepository:
                 raise ValidationError(f"Frame {path.name} exceeds the dimension limit.")
             if width == 0:
                 width, height = current_width, current_height
+                if manifest is not None and manifest.frame_size != (width, height):
+                    raise ValidationError("Manifest frame_size does not match the frame set.")
+                if width * height * len(paths) > MAX_FRAME_TOTAL_PIXELS:
+                    raise ValidationError("Total decoded frame pixels exceed the limit.")
+                preview_width, preview_height = preview_size(width, height)
+                estimated_bytes = preview_width * preview_height * len(paths)
+                if estimated_bytes > MAX_VIDEO_PREVIEW_BYTES:
+                    raise ValidationError("Estimated frame-preview memory exceeds the limit.")
             elif (current_width, current_height) != (width, height):
                 raise ValidationError("All frames must have identical dimensions.")
-            total_pixels += current_width * current_height
-            if total_pixels > MAX_FRAME_TOTAL_PIXELS:
-                raise ValidationError("Total decoded frame pixels exceed the limit.")
+            if on_frame is not None:
+                on_frame(VerifiedFrame(path, data, (width, height), index, len(paths)))
 
         grid_res = meta.grid_res if meta is not None else LEGACY_GRID_RES
         output_res = meta.output_res if meta is not None else height
@@ -456,12 +506,6 @@ class FrameRepository:
             raise ValidationError(
                 f"Frame-set depth is {nz:,} layers; limit is {MAX_LAYERS:,}."
             )
-        estimated_bytes = total_pixels * 4
-        if estimated_bytes > MAX_ESTIMATED_MEMORY_BYTES:
-            raise ValidationError("Estimated frame-preview memory exceeds the limit.")
-        if manifest is not None and manifest.frame_size != (width, height):
-            raise ValidationError("Manifest frame_size does not match the frame set.")
-
         return FrameSetInfo(
             paths=paths,
             width=width,
@@ -472,6 +516,7 @@ class FrameRepository:
             grid_res=grid_res,
             nz=nz,
             meta=meta,
+            png_sha256=tuple(hashes),
         )
 
 

@@ -111,16 +111,25 @@ def presharpen_rows(frames: np.ndarray, sigma_rows: float, iterations: int = 8,
     return out
 
 
+def row_weights(sigma_rows: float) -> np.ndarray:
+    """Row blur kernel shared by the simulated volume and exported PNG preview."""
+    if sigma_rows <= 0:
+        return np.ones(1, np.float32)
+    radius = max(1, int(np.ceil(3.0 * sigma_rows)))
+    offsets = np.arange(-radius, radius + 1)
+    weights = np.exp(-0.5 * (offsets / sigma_rows) ** 2)
+    return (weights / weights.sum()).astype(np.float32)
+
+
 def blurred_rows_getter(light: Callable[[list[int]], np.ndarray], n_rows: int,
                         sigma_rows: float) -> Callable[[list[int]], np.ndarray]:
     """Wrap light(rows) -> [rows, detector, angle] so it returns what a projector with
     row blur sigma shows on those rows (Gaussian, truncated at 3 sigma, clamped edges)."""
     if sigma_rows <= 0:
         return light
-    radius = max(1, int(np.ceil(3.0 * sigma_rows)))
+    weights = row_weights(sigma_rows)
+    radius = len(weights) // 2
     offsets = np.arange(-radius, radius + 1)
-    weights = np.exp(-0.5 * (offsets / sigma_rows) ** 2)
-    weights = (weights / weights.sum()).astype(np.float32)
 
     def shown(rows: list[int]) -> np.ndarray:
         need = sorted({int(np.clip(r + d, 0, n_rows - 1)) for r in rows for d in offsets})

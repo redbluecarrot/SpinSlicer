@@ -20,11 +20,13 @@ from datetime import datetime, timezone
 from typing import Any, Callable, Optional, Tuple, cast
 
 import numpy as np
+import scipy
 import trimesh
 from PIL import Image, ImageDraw
 from scipy.ndimage import binary_fill_holes
 from skimage.transform import resize as sk_resize
 
+from spinslicer import __version__
 from spinslicer.constants import (
     ANTI_ALIAS_FACTOR,
     DEFAULT_ANGLE_OFFSET_DEG,
@@ -78,13 +80,23 @@ def _projection_gray(frame: np.ndarray, maximum: float, resin: ResinSettings) ->
 
 
 def _exported_detector_row(frame: np.ndarray, row_index: int, grid_res: int,
-                           gamma: float = 1.0) -> np.ndarray:
+                           gamma: float = 1.0, weights: np.ndarray | None = None) -> np.ndarray:
     """Average the light of actual PNG pixels into detector bins.
 
     Gray levels are converted to displayed relative irradiance (g/255)^gamma
     first, because the projector's light, not its gray code, adds up.
     """
-    light = (frame[row_index:row_index + 1].astype(np.float32) / 255.0) ** np.float32(gamma)
+    if weights is None or len(weights) <= 1:
+        light = (frame[row_index:row_index + 1].astype(np.float32) / 255.0) ** np.float32(gamma)
+    else:
+        # Fold repeats at the clamped edges into a single coefficient. Even
+        # strong blur on a short strip needs at most one copy of each row.
+        radius = len(weights) // 2
+        lo, hi = max(0, row_index - radius), min(len(frame), row_index + radius + 1)
+        indices = np.clip(row_index + np.arange(-radius, radius + 1), lo, hi - 1) - lo
+        w = np.bincount(indices, weights=weights).astype(np.float32)
+        rows = (frame[lo:hi].astype(np.float32) / 255.0) ** np.float32(gamma)
+        light = np.einsum("i,ij->j", w, rows)[None, :]
     row = Image.fromarray(light)
     return np.asarray(row.resize((grid_res, 1), Image.Resampling.BOX)).ravel()
 
@@ -514,7 +526,6 @@ class SlicingEngine:
 
         report(0.02, "Подготовка модели...")
 
-        params.validate()
         preflight = preflight_mesh(
             mesh,
             params,
@@ -587,7 +598,7 @@ class SlicingEngine:
         report(0.30, "Физическая оптика: трассировка лучей и оптимизация...")
         detector = fastcal.detector_bins(grid_res, output_res)     # detector bins of the planned frames
         optimizer_name = "fastcal-band"
-        fast_engines: list[Any] = []
+        fast_engines: list[fastcal.FastVialEngine] = []
         sinograms = fastcal.optimize_projections_fast(
             slices,
             angles_rad,
@@ -653,6 +664,9 @@ class SlicingEngine:
         report(0.90, "Сохранение кадров...")
         save_step = max(1, num_frames // 20)
         import cv2
+
+        from spinslicer.optics.presharpen import row_sigma, row_weights
+        weights = row_weights(row_sigma(params.projector_blur_mm, row_pitch))
         gamma = float(params.projector_gamma)
 
         def export_frame(i: int) -> tuple[int, np.ndarray]:
@@ -674,7 +688,7 @@ class SlicingEngine:
             # Light is resized linearly; gamma is applied once, at quantisation.
             output = _encode_gray(resized, gamma)
             Image.fromarray(output).save(os.path.join(out_dir, f"frame_{i:04d}.png"), compress_level=1)
-            return i, _exported_detector_row(output, mid_frame_row, detector, gamma)
+            return i, _exported_detector_row(output, mid_frame_row, detector, gamma, weights)
 
         # Resizing and PNG encoding release the GIL: frames are written in parallel.
         from concurrent.futures import ThreadPoolExecutor
@@ -695,6 +709,13 @@ class SlicingEngine:
         # Same rotation-symmetric operator that planned the frames; no
         # full sparse system matrix is built just for the preview.
         dose_mid = fast_engines[0].layer_dose(exported_mid_sinograms)
+        if params.projector_contrast > 0:
+            # The projector emits light even for code 0. Keep that component
+            # separate: a longer, dimmed exposure multiplies it by 1/brightness.
+            black_level = 1.0 / params.projector_contrast
+            black_mid = fast_engines[0].layer_dose(np.full_like(exported_mid_sinograms, black_level))
+            dose_mid = dose_mid * (1.0 - black_level) + black_mid
+            np.save(os.path.join(out_dir, "reconstruction_black.npy"), black_mid)
         target_mid = _coverage(slices[:, :, mid_z])
         relative_dose, dose_rmse, dose_scale = _relative_dose_fit(dose_mid, target_mid)
         # Numeric artifacts allow the score to be reproduced independently.
@@ -733,8 +754,8 @@ class SlicingEngine:
             raise SliceCancelled()
         context = manifest_context or {}
         source_path = str(context.get("source_path", ""))
-        source_hash = ""
-        if source_path:
+        source_hash = str(context.get("source_sha256") or "")
+        if source_path and not source_hash:
             validate_stl_path(source_path)
             source_hash = sha256_file(source_path)
         if cancelled():
@@ -743,6 +764,8 @@ class SlicingEngine:
         if not isinstance(transform, list):
             transform = np.eye(4, dtype=np.float64).tolist()
         frame_set = FrameRepository.validate(out_dir, require_complete=False)
+        if cancelled():
+            raise SliceCancelled()
         source_name = str(
             context.get(
                 "source_name",
@@ -759,6 +782,9 @@ class SlicingEngine:
             angle_direction=params.angle_direction,
         )
         resin_profile = _resin_profile_payload(context.get("resin_profile"), resin)
+        # Each batch shares an optimisation step. Different amounts of free RAM
+        # can change both its width and the result, even on the same machine.
+        engine = fast_engines[0]
         save_manifest(
             out_dir,
             GenerationManifest(
@@ -773,8 +799,21 @@ class SlicingEngine:
                     "num_frames": params.num_frames,
                     "fill_holes": params.fill_holes,
                     "optimizer_iterations": params.optimizer_iterations,
+                    "optimizer_run": {
+                        "memory_budget_mb": engine.memory_budget_mb,
+                        "layers_per_batch": engine.batch,
+                        "max_parallel_batches": engine.parallel_batches,
+                        "threads": engine.threads,
+                        "multigrid": engine.coarse is not None,
+                        "spinslicer": __version__,
+                        "numpy": np.__version__,
+                        "scipy": scipy.__version__,
+                    },
                     "raster_layers": nz,
                     "voxel_pitch_z_mm": pitch,
+                    # The strip spans just the part, not the entire vial. Preserve its
+                    # position so an off-centre part is not re-centred at playback.
+                    "frame_center_z_mm": float((z_min + z_max) / 2),
                     "optics": {
                         "container_mode": params.container_mode,
                         "outer_mm": params.cuvette_outer_mm,
@@ -792,6 +831,9 @@ class SlicingEngine:
                         "dose_model": "relative_linear",
                         "optimizer": optimizer_name,
                         "projector_gamma": params.projector_gamma,
+                        "projector_contrast": params.projector_contrast,
+                        "irradiance_mw_cm2": params.projector_irradiance_mw_cm2,
+                        "gel_dose_mj_cm3": params.resin_gel_dose_mj_cm3,
                         "projector_throw_mm": params.projector_throw_mm,
                         "projector_blur_mm": params.projector_blur_mm,
                     },
@@ -814,6 +856,7 @@ class SlicingEngine:
                 resin_profile=resin_profile,
                 frame_schedule={
                     "angles_deg": [float(angle) for angle in angles],
+                    "png_sha256": list(frame_set.png_sha256),
                     "frame_duration_s": 1.0 / params.frame_rate_hz,
                     "frame_rate_hz": params.frame_rate_hz,
                 },

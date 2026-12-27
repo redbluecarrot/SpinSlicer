@@ -38,6 +38,33 @@ def test_h264_keeps_gray_levels_and_pads_odd_sizes(tmp_path):
     assert frame[:47, 0].mean() < 1.5                 # black stays black (full range)
 
 
+def test_spin_preserves_each_pixel_in_order_and_pads_with_black(tmp_path):
+    if workers._ffmpeg_executable() is None:
+        pytest.skip("no ffmpeg")
+    rng = np.random.default_rng(42)
+    frames = [rng.integers(0, 256, (47, 63), dtype=np.uint8) for _ in range(7)]
+    capture = cv2.VideoCapture(str(_run(tmp_path, frames, for_spin=True)))
+    try:
+        for frame in frames:
+            ok, image = capture.read()
+            assert ok
+            expected = np.pad(frame, ((0, 1), (0, 1)))
+            for channel in cv2.split(image):
+                np.testing.assert_array_equal(channel, expected)
+        assert not capture.read()[0]
+    finally:
+        capture.release()
+
+
+def test_spin_cannot_be_encoded_in_limited_range(tmp_path):
+    worker = VideoExportWorker([np.zeros((16, 16), np.uint8)], 30.0, str(tmp_path / "limited.mp4"),
+                               for_spin=True, video_range="limited")
+    errors = []
+    worker.failed.connect(errors.append)
+    worker.run()
+    assert errors and not (tmp_path / "limited.mp4").exists()
+
+
 def test_png_paths_are_exported_at_full_resolution(tmp_path):
     from PIL import Image
     paths = []

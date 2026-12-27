@@ -69,6 +69,40 @@ def test_slice_params_reject_zero_frames() -> None:
         params.validate()
 
 
+@pytest.mark.parametrize("bad", [float("inf"), True, float("nan")])
+def test_bad_numbers_are_preflight_errors_not_uncaught_exceptions(bad):
+    p = valid_params()
+    p.num_frames = bad
+    mesh = make_mesh(np.array([[0, 0, 0], [1, 1, 1], [1, -1, 0]]))
+    assert not preflight_mesh(mesh, p).ok
+    assert not preflight_mesh(mesh, valid_params(), vat_height_mm=bad).ok
+
+
+def test_preflight_validates_the_same_optics_as_the_engine():
+    params = valid_params()
+    params.cuvette_inner_mm = 61
+    mesh = make_mesh(np.array([[0, 0, 0], [1, 1, 1], [1, -1, 0]]))
+    assert not preflight_mesh(mesh, params, vat_height_mm=30).ok
+    assert not preflight_mesh(SimpleNamespace(vertices=[1, 2], faces=None), valid_params()).ok
+
+
+def test_preflight_catches_thin_model_before_worker_and_localizes_the_advice():
+    from spinslicer.i18n import language, set_language
+    from spinslicer.validation import format_preflight_report
+    thin = make_mesh(np.array([[0, 0, 0], [1, 1, 0], [1, -1, 0.01]]))
+    original = language()
+    try:
+        report = preflight_mesh(thin, valid_params())
+        assert not report.ok and not report.estimated_layers
+        set_language("ru")
+        localized = format_preflight_report(report)
+        assert "тонкая" in localized and "мм" in localized and "Model size" not in localized
+        set_language("en")
+        assert "too thin" in format_preflight_report(report)
+    finally:
+        set_language(original)
+
+
 def test_preflight_rejects_non_finite_vertices() -> None:
     vertices = np.array([[0, 0, 0], [1, 0, 0], [0, np.inf, 1]], dtype=np.float64)
     report = preflight_mesh(make_mesh(vertices), valid_params())

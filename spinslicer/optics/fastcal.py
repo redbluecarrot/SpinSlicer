@@ -987,6 +987,7 @@ class FastVialEngine:
         self.stats: list[tuple[int, ...]] = []
         if memory_budget_mb is None:
             memory_budget_mb = default_memory_budget_mb()
+        self.memory_budget_mb = int(memory_budget_mb)
         per_layer = 4 * (10 * n * self.op.grid.Q + 16 * n * num_s)
         # ~24 layers per batch: the per-frequency products run at full speed from
         # ~20 layers on, while wider batches share one L-BFGS step between too many
@@ -996,7 +997,8 @@ class FastVialEngine:
         # element-wise work (bounds, L-BFGS updates) over the cores too, not only the
         # matrix products. Limited by cores and by the memory budget.
         fit = int(memory_budget_mb * 2**20 // max(per_layer * self.batch, 1))
-        self.parallel_batches = int(max(1, min(4, engine_threads(), fit)))
+        self.threads = engine_threads()
+        self.parallel_batches = int(max(1, min(4, self.threads, fit)))
         self.refine_iters = 8
         self.coarse: Optional[FastVialEngine] = None
         if multigrid and self.N >= 192 and self.N % 2 == 0 and num_s % 2 == 0:

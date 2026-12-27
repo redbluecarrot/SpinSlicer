@@ -26,6 +26,68 @@ MISSING_EXPOSURE_WARNING = (
     "Время печати не рассчитано: задай поглощение смолы (затухание), "
     "облучённость проектора и дозу гелеобразования смолы."
 )
+TURNS_WARNING = "По расчёту меньше трёх оборотов. Ошибки синхронизации могут стать заметнее."
+BLACK_WARNING = "По оценке, один только чёрный фон даёт больше 20 % пороговой дозы."
+EXPOSURE_WARNING = "Выбранная экспозиция выходит за расчётный допуск. Проверь карту дозы."
+
+
+def validate_print_plan(plan: dict[str, Any]) -> None:
+    """Check optional fields used by the print screen and exporters before showing a run."""
+    def numeric(data: dict[str, Any], key: str, *, signed: bool = False) -> None:
+        if key not in data:
+            return
+        value = data[key]
+        # A freshly calculated plan may contain JSON-compatible NumPy float64 values.
+        if (isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value)
+                or (not signed and value < 0)):
+            raise ValueError(f"Invalid print plan field: {key}")
+
+    if not isinstance(plan, dict):
+        raise ValueError("Invalid print plan")
+    for key in ("frame_exposure_total_s", "exposure_tolerance_pct", "print_time_s",
+                "print_time_min_s", "print_time_max_s", "black_level_dose_pct_of_threshold"):
+        numeric(plan, key)
+    if plan.get("frame_exposure_total_s") == 0:
+        raise ValueError("Invalid frame exposure")
+    if plan.get("print_time_min_s", 0) > plan.get("print_time_max_s", math.inf):
+        raise ValueError("Reversed exposure interval")
+    warnings = plan.get("warnings", [])
+    if not isinstance(warnings, list) or not all(isinstance(w, str) for w in warnings):
+        raise ValueError("Invalid print warnings")
+    virtual = plan.get("virtual_print", {})
+    if not isinstance(virtual, dict):
+        raise ValueError("Invalid virtual print")
+    numeric(virtual, "iou")
+    if virtual.get("iou", 0) > 1:
+        raise ValueError("Invalid virtual print overlap")
+    for sample in ("best", "minus5", "plus5"):
+        result = virtual.get(sample, {})
+        if not isinstance(result, dict):
+            raise ValueError(f"Invalid virtual print: {sample}")
+        numeric(result, "missing_pct")
+        numeric(result, "extra_pct")
+        numeric(result, "offset_mm", signed=True)
+
+
+def playback_warnings(plan: dict[str, Any], fps: float, exposure: float, brightness: float) -> list[str]:
+    """Warnings for the selected playback values. Keep the original run unchanged."""
+    warnings = [str(w) for w in plan.get("warnings", [])]
+    per_frame = plan.get("frame_exposure_total_s")
+    if not per_frame:
+        return warnings
+    scale = exposure / brightness
+    warnings = [w for w in warnings if w not in (TURNS_WARNING, BLACK_WARNING, EXPOSURE_WARNING)]
+    if float(per_frame) * fps * scale < 3:
+        warnings.append(TURNS_WARNING)
+    if float(plan.get("black_level_dose_pct_of_threshold", 0)) * scale > 20:
+        warnings.append(BLACK_WARNING)
+    # The simulated interval can be asymmetric. The tolerance displayed in
+    # the summary is only its narrower half.
+    if all(key in plan for key in ("print_time_s", "print_time_min_s", "print_time_max_s")):
+        adjusted = float(plan["print_time_s"]) * exposure
+        if not float(plan["print_time_min_s"]) - 1e-8 <= adjusted <= float(plan["print_time_max_s"]) + 1e-8:
+            warnings.append(EXPOSURE_WARNING)
+    return warnings
 
 
 def compute_print_plan(stats: dict[str, float], *, alpha_per_mm: float, irradiance_mw_cm2: float,
@@ -74,10 +136,7 @@ def compute_print_plan(stats: dict[str, float], *, alpha_per_mm: float, irradian
             print_time_max_s=revolutions * revolution_s * high,
         )
         if revolutions < 3:
-            warnings.append(
-                "Меньше 3 оборотов: ошибки старта/остановки и синхронизации станут "
-                "заметными. Уменьши яркость или мощность проектора."
-            )
+            warnings.append(TURNS_WARNING)
     else:
         warnings.append(MISSING_EXPOSURE_WARNING)
     if window <= 0:
@@ -95,7 +154,7 @@ def compute_print_plan(stats: dict[str, float], *, alpha_per_mm: float, irradian
         black = float(stats["background_per_unit_black"]) / projector_contrast
         plan["black_level_dose_pct_of_threshold"] = 100.0 * black / threshold if threshold > 0 else math.inf
         if threshold > 0 and black / threshold > 0.2:
-            warnings.append("Чёрный уровень проектора даёт больше 20% дозы гелеобразования по всему объёму.")
+            warnings.append(BLACK_WARNING)
     return plan
 
 

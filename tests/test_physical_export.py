@@ -36,6 +36,24 @@ def test_export_gain_is_global_linear_below_saturation():
     assert not _projection_gray(frame, 1., ResinSettings(threshold=100)).any()
 
 
+def test_exported_middle_row_combines_light_after_gamma_and_includes_row_blur():
+    pixels = np.array([[255, 0], [0, 0], [0, 128]], dtype=np.uint8)
+    weights = np.array([0.25, 0.5, 0.25], np.float32)
+    row = _exported_detector_row(pixels, 1, 2, gamma=2.2, weights=weights)
+    np.testing.assert_allclose(row, [0.25, 0.25 * (128/255) ** 2.2], rtol=1e-6)
+    np.testing.assert_allclose(_exported_detector_row(pixels, 0, 2, weights=weights), [0.75, 0])
+
+
+def test_finite_contrast_middle_layer_retains_the_projectors_black_floor(tmp_path):
+    params = replace(parameters(tmp_path), projector_contrast=100, resin=ResinSettings(threshold=100))
+    _, directory = SlicingEngine.run(trimesh.creation.box(extents=(6, 6, 4)), params)
+    directory = Path(directory)
+    assert not np.asarray(Image.open(directory / "frame_0000.png")).any()
+    dose = np.load(directory / "reconstruction_dose.npy")
+    assert np.max(dose) > 0
+    np.testing.assert_allclose(dose, np.load(directory / "reconstruction_black.npy"), atol=1e-6)
+
+
 def test_relative_rmse_has_no_hidden_sigmoid_and_does_not_depend_on_resolution():
     target = np.array([[0, 0.5], [1, 0]], dtype=np.float32)
     dose, error, scale = _relative_dose_fit(target * 20, target)

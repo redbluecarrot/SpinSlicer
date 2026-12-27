@@ -52,9 +52,11 @@ class PreflightReport:
 
 
 def _finite_number(value: Any, name: str) -> float:
+    if isinstance(value, bool):
+        raise ValidationError(f"{name} must be a number.")
     try:
         number = float(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValidationError(f"{name} must be a number.") from exc
     if not math.isfinite(number):
         raise ValidationError(f"{name} must be finite.")
@@ -66,7 +68,7 @@ def _integer(value: Any, name: str) -> int:
         raise ValidationError(f"{name} must be an integer.")
     try:
         number = int(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ValidationError(f"{name} must be an integer.") from exc
     if number != value:
         raise ValidationError(f"{name} must be an integer.")
@@ -179,8 +181,11 @@ def validate_stl_path(path: str) -> int:
 def validate_mesh_geometry(mesh: Any) -> None:
     """Reject malformed geometry before centering or exposing it to the UI."""
 
-    vertices = np.asarray(getattr(mesh, "vertices", []), dtype=np.float64)
-    faces = np.asarray(getattr(mesh, "faces", []))
+    try:
+        vertices = np.asarray(getattr(mesh, "vertices", []), dtype=np.float64)
+        faces = np.asarray(getattr(mesh, "faces", []))
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValidationError("Invalid vertex or triangle data.") from exc
     if vertices.ndim != 2 or vertices.shape[1] != 3 or len(vertices) == 0:
         raise ValidationError("Mesh vertices must be a non-empty N×3 array.")
     if not np.isfinite(vertices).all():
@@ -263,43 +268,26 @@ def preflight_mesh(
     errors: list[str] = []
     warnings: list[str] = []
     try:
-        validate_slice_parameters(
-            params.diameter_mm,
-            params.grid_res,
-            params.output_res,
-            params.num_frames,
-            params.resin,
-            params.fill_holes,
-            getattr(params, "optimizer_iterations", 8),
-            getattr(params, "preserve_internal_voids", True),
-            getattr(params, "frame_rate_hz", 24.0),
-            getattr(params, "angle_offset_deg", 90.0),
-            getattr(params, "angle_direction", 1),
-        )
-    except ValidationError as exc:
-        return PreflightReport(False, [str(exc)], [], 0, (0.0, 0.0, 0.0), 0, 0)
-
-    try:
+        # Keep the UI and the worker on the same optical and array-size limits.
+        validator = getattr(params, "validate", None)
+        if callable(validator):
+            validator()
+        else:
+            validate_slice_parameters(
+                params.diameter_mm, params.grid_res, params.output_res, params.num_frames,
+                params.resin, params.fill_holes, getattr(params, "optimizer_iterations", 8),
+                getattr(params, "preserve_internal_voids", True), getattr(params, "frame_rate_hz", 24.0),
+                getattr(params, "angle_offset_deg", 90.0), getattr(params, "angle_direction", 1),
+            )
+        vat_height = _finite_number(vat_height_mm, "vat_height_mm") if vat_height_mm is not None else None
+        if vat_height is not None and vat_height <= 0:
+            raise ValidationError("vat_height_mm must be positive.")
         validate_mesh_geometry(mesh)
-    except ValidationError as exc:
-        errors.append(str(exc))
-
-    vertices = np.asarray(getattr(mesh, "vertices", []), dtype=np.float64)
-    faces = np.asarray(getattr(mesh, "faces", []))
-    triangle_count = int(len(faces))
-    if triangle_count <= 0:
-        errors.append("Mesh contains no triangles.")
-    if triangle_count > MAX_MESH_TRIANGLES:
-        errors.append(
-            f"Mesh has {triangle_count:,} triangles; limit is {MAX_MESH_TRIANGLES:,}."
-        )
-    if vertices.ndim != 2 or vertices.shape[1] != 3 or len(vertices) == 0:
-        errors.append("Mesh vertices must be a non-empty N×3 array.")
-        return PreflightReport(False, errors, warnings, triangle_count, (0.0, 0.0, 0.0), 0, 0)
-    if not np.isfinite(vertices).all():
-        errors.append("Mesh contains NaN or infinite coordinates.")
-
-    bounds = np.asarray(getattr(mesh, "bounds", []), dtype=np.float64)
+        vertices = np.asarray(mesh.vertices, dtype=np.float64)
+        triangle_count = int(len(mesh.faces))
+        bounds = np.asarray(getattr(mesh, "bounds", []), dtype=np.float64)
+    except (ValueError, TypeError, OverflowError, AttributeError) as exc:
+        return PreflightReport(False, [str(exc)], [], 0, (0.0, 0.0, 0.0), 0, 0)
     if bounds.shape != (2, 3) or not np.isfinite(bounds).all():
         errors.append("Mesh bounds are missing or non-finite.")
         return PreflightReport(False, errors, warnings, triangle_count, (0.0, 0.0, 0.0), 0, 0)
@@ -324,6 +312,10 @@ def preflight_mesh(
         errors.append(str(exc))
         return PreflightReport(False, errors, warnings, triangle_count, bounds_mm, 0, 0)
     pitch = min(diameter / grid, projection_span / int(params.output_res))
+    # Match the first sample in SlicingEngine.run before spawning its process.
+    if bounds[0, 2] + pitch / 2 >= bounds[1, 2]:
+        errors.append("The part is too thin for this resolution. Turn it or increase the resolution.")
+        return PreflightReport(False, errors, warnings, triangle_count, bounds_mm, 0, 0)
     estimated_layers = estimate_layer_count(float(bounds[0, 2]), float(bounds[1, 2]), pitch)
     if estimated_layers > MAX_LAYERS:
         errors.append(
@@ -353,8 +345,7 @@ def preflight_mesh(
             f"limit is {MAX_ESTIMATED_MEMORY_BYTES / 1024**3:.2f} GiB."
         )
 
-    if vat_height_mm is not None:
-        vat_height = _finite_number(vat_height_mm, "vat_height_mm")
+    if vat_height is not None:
         resin_diameter = float(getattr(params, "cuvette_inner_mm", diameter) or diameter)
         radial = np.hypot(vertices[:, 0], vertices[:, 1])
         max_radius = float(np.max(radial)) if len(radial) else 0.0
@@ -385,21 +376,16 @@ def preflight_mesh(
 
 def format_preflight_report(report: PreflightReport) -> str:
     """Format a report for a QMessageBox or the shared application log."""
+    from spinslicer.i18n import num, tr, triangle_count
 
-    size = " × ".join(f"{value:.2f}" for value in report.bounds_mm)
-    memory_gib = report.estimated_memory_bytes / 1024**3
-    lines = [
-        f"Model size: {size} mm",
-        f"Triangles: {report.triangle_count:,}",
-        f"Estimated layers: {report.estimated_layers:,}",
-        f"Estimated memory: {memory_gib:.2f} GiB",
-    ]
-    if report.warnings:
-        lines.append("Warnings:")
-        lines.extend(f"- {warning}" for warning in report.warnings)
-    if report.errors:
-        lines.append("Errors:")
-        lines.extend(f"- {error}" for error in report.errors)
+    lines = [tr(error) for error in report.errors]
+    lines.extend(tr(warning) for warning in report.warnings)
+    if report.triangle_count:
+        size = " × ".join(num(value, 2) for value in report.bounds_mm)
+        lines.append(f"{size} {tr('мм')} · {triangle_count(report.triangle_count)}")
+    if report.estimated_layers:
+        lines.append(tr("До {layers} слоёв · оценка памяти {memory} ГиБ").format(
+            layers=report.estimated_layers, memory=num(report.estimated_memory_bytes / 1024**3, 2)))
     return "\n".join(lines)
 
 

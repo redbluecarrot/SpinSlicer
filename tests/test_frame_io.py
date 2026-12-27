@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from PIL import Image
@@ -122,10 +123,25 @@ def test_frame_pixel_budget_is_checked(monkeypatch, tmp_path) -> None:
     from spinslicer import frame_io
     write_frame(tmp_path, 0)
     write_frame(tmp_path, 1)
-    monkeypatch.setattr(frame_io, "MAX_FRAME_TOTAL_PIXELS", 10)
+    monkeypatch.setattr(frame_io, "MAX_FRAME_TOTAL_PIXELS", 48)
 
+    seen = []
     with pytest.raises(ValidationError, match="pixels"):
-        FrameRepository.validate(str(tmp_path))
+        FrameRepository.validate(str(tmp_path), on_frame=seen.append)
+    assert not seen  # A single frame fits, the whole set exceeds the budget.
+
+
+def test_preview_budget_counts_stored_grayscale_copies(monkeypatch, tmp_path) -> None:
+    from spinslicer import frame_io
+    for i in range(2):
+        write_frame(tmp_path, i, (1280, 800))
+    expected = 960 * 600 * 2
+    assert FrameRepository.validate(str(tmp_path)).estimated_bytes == expected
+    monkeypatch.setattr(frame_io, "MAX_VIDEO_PREVIEW_BYTES", expected - 1)
+    seen = []
+    with pytest.raises(ValidationError, match="preview memory"):
+        FrameRepository.validate(str(tmp_path), on_frame=seen.append)
+    assert not seen
 
 
 def test_mismatched_metadata_count_is_rejected(tmp_path) -> None:
@@ -134,6 +150,69 @@ def test_mismatched_metadata_count_is_rejected(tmp_path) -> None:
     write_meta(tmp_path, count=3)
 
     with pytest.raises(ValidationError, match="expects 3"):
+        FrameRepository.validate(str(tmp_path))
+
+
+@pytest.mark.parametrize("cancel", [True, False])
+def test_preview_uses_the_verified_bytes_once_and_honours_cancel(tmp_path, monkeypatch, cancel):
+    from spinslicer.workers import VideoAssembleWorker
+
+    for i in range(8):
+        write_frame(tmp_path, i)
+    opened = []
+    original = Path.open
+
+    def observe(path, *args, **kwargs):
+        if path.suffix == ".png" and path.parent == tmp_path:
+            opened.append(path.name)
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", observe)
+    worker = VideoAssembleWorker(str(tmp_path))
+    failures, result, cancelled = [], [], []
+    worker.failed.connect(failures.append)
+    worker.finished_ok.connect(result.extend)
+    worker.cancelled.connect(lambda: cancelled.append(True))
+    if cancel:
+        worker.progress.connect(lambda *_: worker.request_cancel())
+    worker.run()
+    assert not failures
+    if cancel:
+        assert cancelled and not result and worker.frame_set is None
+        assert opened == ["frame_0000.png"]
+    else:
+        assert [int(frame[0, 0]) for frame in result] == list(range(8))
+        assert worker.frame_set is not None and len(worker.frame_set.png_sha256) == 8
+        assert opened == [f"frame_{i:04d}.png" for i in range(8)]
+
+
+def test_invalid_last_png_never_publishes_a_partial_preview(tmp_path):
+    from spinslicer.workers import VideoAssembleWorker
+
+    write_frame(tmp_path, 0)
+    write_frame(tmp_path, 1)
+    (tmp_path / "frame_0002.png").write_bytes(b"truncated")
+    failures, result = [], []
+    worker = VideoAssembleWorker(str(tmp_path))
+    worker.failed.connect(failures.append)
+    worker.finished_ok.connect(result.extend)
+    worker.run()
+    assert len(failures) == 1 and "frame_0002.png" in failures[0]
+    assert not result and worker.frame_set is None
+
+
+def test_frame_links_and_special_entries_are_rejected_before_decode(tmp_path):
+    write_frame(tmp_path, 0)
+    link = tmp_path / "frame_0001.png"
+    link.mkdir()
+    with pytest.raises(ValidationError, match="regular file"):
+        FrameRepository.validate(str(tmp_path))
+    link.rmdir()
+    try:
+        link.symlink_to(tmp_path / "frame_0000.png")
+    except OSError:  # Windows accounts without symlink privileges
+        return
+    with pytest.raises(ValidationError, match="Linked"):
         FrameRepository.validate(str(tmp_path))
 
 
