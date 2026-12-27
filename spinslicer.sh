@@ -5,7 +5,7 @@
 #   bash spinslicer.sh --reset   rebuild the private Python environment, then start
 #   bash spinslicer.sh --install-shortcut   put a SpinSlicer icon in the menu and on the desktop
 #
-# The first run creates .venv next to this file in a terminal window so the
+# The first run creates a private environment in the user cache so the
 # progress is visible (3-10 minutes, needs internet). Later runs start at once.
 # App output goes to ~/.cache/spinslicer/launcher.log; a crash shows a dialog.
 set -u
@@ -13,13 +13,13 @@ set -u
 APP_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 cd "$APP_DIR" || exit 1
 STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/spinslicer"
+mkdir -p "$STATE_DIR" || exit 1
+STATE_DIR="$(cd "$STATE_DIR" && pwd -P)" || exit 1
 LOG="$STATE_DIR/launcher.log"
 STAMP="$STATE_DIR/python"
 ICON="$APP_DIR/assets/spinslicer.svg"
-VENV="$APP_DIR/.venv"
-mkdir -p "$STATE_DIR"
 REQ_HASH="$(sha256sum requirements.txt 2>/dev/null | cut -c1-16)"
-CHECK="import PyQt6.QtWidgets, pyvistaqt, trimesh, scipy, skimage, PIL, cv2, matplotlib"
+CHECK="import PyQt6.QtWidgets, pyvistaqt, trimesh, scipy, skimage, PIL, cv2, matplotlib, imageio_ffmpeg, zeroconf"
 
 notify() {
     command -v notify-send >/dev/null 2>&1 && notify-send -a SpinSlicer -i "$ICON" SpinSlicer "$1"
@@ -38,7 +38,18 @@ error_box() {
 
 works() { [ -n "$1" ] && [ -x "$1" ] && "$1" -c "$CHECK" >/dev/null 2>&1; }
 
-remember() { printf '%s %s\n' "$REQ_HASH" "$1" > "$STAMP"; }
+remember() {
+    printf '%s %s\n' "$REQ_HASH" "$1" > "$STAMP.$$" && mv -f "$STAMP.$$" "$STAMP"
+}
+
+# Only a private runtime from this launcher may be discarded. A developer's
+# .venv can belong to another platform or contain additional tools.
+discard_runtime() {
+    local dir="$1"
+    [[ "${dir%/*}" == "$STATE_DIR" && "${dir##*/}" =~ ^runtime\.[a-zA-Z0-9]{8}$ ]] || return 0
+    [[ ! -L "$dir" && -f "$dir/.spinslicer-owned" ]] || return 0
+    rm -rf -- "$dir"
+}
 
 # Prints a Python that can run SpinSlicer, or fails.
 find_python() {
@@ -50,12 +61,7 @@ find_python() {
             return 0
         fi
     fi
-    # requirements.txt changed (an update): top up our own .venv quietly, keep going if offline.
-    if [ -x "$VENV/bin/python" ] && [ -f "$STAMP" ]; then
-        notify "Обновление: доустанавливаю новые библиотеки…" >&2
-        "$VENV/bin/python" -m pip install -q -r requirements.txt >> "$STATE_DIR/update.log" 2>&1 || true
-    fi
-    for py in "$VENV/bin/python" "$(command -v python3 || true)"; do
+    for py in "$APP_DIR/.venv/bin/python" "$(command -v python3 || true)"; do
         if works "$py"; then
             remember "$py"
             echo "$py"
@@ -65,14 +71,16 @@ find_python() {
     return 1
 }
 
-# One base interpreter -> fresh .venv with all requirements. Pinned versions
+# One base interpreter -> fresh environment with all requirements. Pinned versions
 # first; if a pin has no wheel for this Python, the newest compatible versions.
 build_venv() {
     local base="$1"
     echo
     echo "==> Python: $base ($("$base" -c 'import sys; print(sys.version.split()[0])'))"
-    rm -rf "$VENV"
-    "$base" -m venv "$VENV" || return 1
+    if ! "$base" -m venv "$VENV"; then
+        command -v uv >/dev/null 2>&1 || return 1
+        uv venv --seed --python "$base" --allow-existing "$VENV" || return 1
+    fi
     "$VENV/bin/python" -m pip install --upgrade pip wheel || return 1
     if ! "$VENV/bin/python" -m pip install -r requirements.txt; then
         echo
@@ -85,8 +93,11 @@ build_venv() {
 
 setup() {
     echo "SpinSlicer — первая настройка. Это один раз, 3–10 минут, нужен интернет."
-    local base real tried=" " ok=1
-    # Supported 3.11/3.12 first, then whatever the system and conda have.
+    local base real tried=" " ok=1 previous="" hash VENV
+    if [ -f "$STAMP" ]; then
+        read -r hash previous < "$STAMP"
+    fi
+    # Pins target 3.12. Other interpreters can only use the best-effort fallback.
     for base in "$(command -v python3.12 || true)" "$(command -v python3.11 || true)" \
                 "$(command -v python3 || true)" "$HOME/miniconda3/bin/python3" \
                 "$(command -v python3.13 || true)"; do
@@ -94,19 +105,22 @@ setup() {
         real="$(readlink -f "$base")"
         case "$tried" in *" $real "*) continue ;; esac
         tried="$tried$real "
+        VENV="$(mktemp -d "$STATE_DIR/runtime.XXXXXXXX")" || return 1
+        touch "$VENV/.spinslicer-owned" || return 1
         if build_venv "$base"; then
             ok=0
             break
         fi
+        discard_runtime "$VENV"
         echo "==> С этим Python не вышло, пробую следующий."
     done
     if [ $ok -ne 0 ]; then
-        rm -rf "$VENV"
         echo
         echo "Не удалось подготовить окружение. Проверь интернет и что установлен python."
         return 1
     fi
-    remember "$VENV/bin/python"
+    remember "$VENV/bin/python" || return 1
+    discard_runtime "${previous%/bin/python}"
     echo
     echo "Готово! Запускаю SpinSlicer…"
     return 0
@@ -122,7 +136,7 @@ setup_in_terminal() {
             kitty)          kitty bash "$self" --setup ;;
             *)              "$term" -e bash "$self" --setup ;;
         esac
-        return
+        exit $?
     done
     notify "Первая настройка: ставлю библиотеки (3–10 минут)…"
     setup > "$STATE_DIR/setup.log" 2>&1 || {
@@ -196,12 +210,9 @@ case "${1:-}" in
             sleep 2
         else
             read -rp "Нажми Enter, чтобы закрыть окно."
+            exit 1
         fi
         exit 0
-        ;;
-    --reset)
-        rm -f "$STAMP"
-        rm -rf "$VENV"
         ;;
     --install-shortcut)
         write_entry "$MENU_ENTRY"
@@ -214,12 +225,12 @@ esac
 
 ensure_menu_entry
 
-if PY="$(find_python)"; then
+if [ "${1:-}" != --reset ] && PY="$(find_python)"; then
     launch "$PY"
     exit $?
 fi
 setup_in_terminal
-# The terminal path starts the app itself; the background path continues here.
+# A terminal starts the app itself. Only a background install continues here.
 if PY="$(find_python)"; then
-    pgrep -f "$APP_DIR/SpinSlicer.py" >/dev/null 2>&1 || launch "$PY"
+    launch "$PY"
 fi

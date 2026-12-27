@@ -7,7 +7,7 @@ name = "spinslicer"
 version = "0.8.4"
 description = "Open-source CAL slicer: projector frames, virtual print and projector output for Computed Axial Lithography (tomographic volumetric 3D printing)"
 readme = "README.md"
-requires-python = ">=3.11,<3.13"
+requires-python = ">=3.12,<3.13"
 license = { text = "MIT" }
 authors = [{ name = "redbluecarrot" }, { name = "v0xeII" }]
 keywords = [
@@ -50,6 +50,17 @@ dependencies = [
 # kept for old install commands (pip install spinslicer[network]); zeroconf is a dependency now
 network = ["zeroconf>=0.130"]
 
+[project.gui-scripts]
+spinslicer = "spinslicer.app:main"
+
+[tool.setuptools.packages.find]
+include = ["spinslicer", "spinslicer.*"]
+namespaces = false
+
+[tool.setuptools.data-files]
+"share/spinslicer/assets" = ["assets/spinslicer.ico", "assets/spinslicer.svg", "assets/spinslicer.png"]
+"share/spinslicer/assets/fonts" = ["assets/fonts/*.ttf", "assets/fonts/OFL-*.txt"]
+
 [project.urls]
 Homepage = "https://redbluecarrot.github.io/SpinSlicer/"
 Source = "https://github.com/redbluecarrot/SpinSlicer"
@@ -62,7 +73,7 @@ pythonpath = ["."]
 addopts = "-ra"
 
 [tool.ruff]
-target-version = "py311"
+target-version = "py312"
 line-length = 100
 extend-exclude = ["build", "dist", ".venv"]
 

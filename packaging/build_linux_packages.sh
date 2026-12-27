@@ -3,7 +3,7 @@ set -euo pipefail
 
 DIST_DIR="${DIST_DIR:-dist}"
 OUTPUT_DIR="${OUTPUT_DIR:-release-assets}"
-RELEASE_VERSION="${RELEASE_VERSION:-0.1.1}"
+RELEASE_VERSION="${RELEASE_VERSION:-}"
 BINARY="${DIST_DIR}/SpinSlicer"
 
 if [[ ! -f "$BINARY" ]]; then
@@ -18,7 +18,7 @@ OUTPUT_DIR="$(cd "$OUTPUT_DIR" && pwd)"
 # normally v1.2.3; manual workflow runs fall back to the project version.
 VERSION="${RELEASE_VERSION#v}"
 if [[ ! "$VERSION" =~ ^[0-9] ]]; then
-    VERSION="0.1.1"
+    VERSION="$(python3 -c 'from spinslicer import __version__; print(__version__)')"
 fi
 DEB_VERSION="$(printf '%s' "$VERSION" | sed 's/[^0-9A-Za-z.+~-]/./g')"
 RPM_VERSION="$(printf '%s' "$VERSION" | sed 's/[^0-9A-Za-z.+_]/./g')"
@@ -54,7 +54,7 @@ Section: science
 Priority: optional
 Architecture: amd64
 Maintainer: SpinSlicer maintainers <maintainers@example.invalid>
-Depends: libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libdbus-1-3, libglib2.0-0
+Depends: libgl1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libxcb-cursor0, libxcb-icccm4, libxcb-keysyms1, libdbus-1-3, libglib2.0-0
 Description: Projection and frame-preview tool for volumetric printing
  SpinSlicer is a PyQt desktop application for preparing and inspecting
  tomographic projection runs.

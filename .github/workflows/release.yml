@@ -58,6 +58,14 @@ jobs:
             --workpath build\SpinSlicer `
             packaging\SpinSlicer.spec
 
+      - name: Install Linux display libraries before PyInstaller collects Qt
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libgl1-mesa-dri \
+            libxkbcommon-x11-0 libxkbcommon0 libdbus-1-3 libglib2.0-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 xvfb xauth
+
       - name: Build Linux executable
         if: runner.os == 'Linux'
         shell: bash
@@ -72,25 +80,21 @@ jobs:
       - name: Install Linux packaging tools
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends rpm zstd file curl libegl1 libgl1 \
-            libxkbcommon-x11-0 libxkbcommon0 libdbus-1-3 libglib2.0-0
+          sudo apt-get install -y --no-install-recommends rpm zstd file curl
           sudo curl -fsSL -o /usr/local/bin/appimagetool \
             https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
           sudo chmod +x /usr/local/bin/appimagetool
 
       - name: Check packaged Windows application
         if: runner.os == 'Windows'
-        # Known problem: this check hangs on the hosted Windows runner. It must not
-        # block the release until the cause is found (see hang-traceback.txt).
-        continue-on-error: true
-        timeout-minutes: 2
+        timeout-minutes: 3
         shell: pwsh
         env:
           QT_QPA_PLATFORM: offscreen
           PYVISTA_OFF_SCREEN: 'true'
         run: |
-          $check = Start-Process -FilePath dist\SpinSlicer.exe -ArgumentList @('--self-check', 'build/self-check') -WindowStyle Hidden -PassThru -Wait
+          $check = Start-Process -FilePath dist\SpinSlicer.exe -ArgumentList @('--self-check', 'build/self-check') -WindowStyle Hidden -PassThru
+          if (-not $check.WaitForExit(150000)) { throw 'Packaged application check timed out' }
           if ($check.ExitCode -ne 0) { throw "Packaged application failed: $($check.ExitCode)" }
           $report = Get-Content build/self-check/self-check.json -Raw | ConvertFrom-Json
           if (-not $report.ok) { throw 'Packaged application check did not pass' }
@@ -107,13 +111,13 @@ jobs:
 
       - name: Check packaged Linux application
         if: runner.os == 'Linux'
-        timeout-minutes: 2
+        timeout-minutes: 3
         env:
-          QT_QPA_PLATFORM: offscreen
-          PYVISTA_OFF_SCREEN: 'true'
+          QT_QPA_PLATFORM: xcb
+          LIBGL_ALWAYS_SOFTWARE: '1'
         run: |
-          dist/SpinSlicer --self-check build/self-check
-          python -c "import json; assert json.load(open('build/self-check/self-check.json'))['ok']"
+          xvfb-run -a dist/SpinSlicer --self-check build/self-check
+          python -c "import json; r=json.load(open('build/self-check/self-check.json')); assert r['ok'] and r['viewport_verified']"
 
       - name: Package Windows artifact
         if: runner.os == 'Windows'
@@ -136,7 +140,8 @@ jobs:
         run: |
           $releaseVersion = $env:RELEASE_VERSION -replace '^v', ''
           if ($releaseVersion -notmatch '^(\d+\.\d+\.\d+)') {
-            $appVersion = '0.1.1'
+            $appVersion = python -c "from spinslicer import __version__; print(__version__)"
+            if ($LASTEXITCODE -ne 0) { throw 'Could not read the SpinSlicer version' }
             $releaseVersion = $appVersion
           } else {
             $appVersion = $Matches[1]

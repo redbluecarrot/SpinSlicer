@@ -11,12 +11,14 @@ from pathlib import Path
 import sys
 from importlib.util import find_spec
 
-from PyInstaller.utils.hooks import collect_all
+from PyInstaller.utils.hooks import collect_all, collect_submodules
 
 
 PROJECT_ROOT = Path(SPECPATH).resolve().parent
 
-datas = [(str(PROJECT_ROOT / "assets"), "assets")]
+datas = [(str(PROJECT_ROOT / "assets" / name), "assets") for name in
+         ("spinslicer.svg", "spinslicer.ico", "spinslicer.png")]
+datas.append((str(PROJECT_ROOT / "assets" / "fonts"), "assets/fonts"))
 binaries: list[tuple[str, str]] = []
 qt_bin: Path | None = None
 if sys.platform.startswith("win"):
@@ -32,6 +34,8 @@ if sys.platform.startswith("win"):
             )
 
 hiddenimports = ["vtkmodules.qt.QVTKRenderWindowInteractor", "spinslicer.engine_process", "PyQt6.QtSvg"]
+# Several zeroconf submodules are compiled extensions. Collect their imports explicitly.
+hiddenimports += collect_submodules("zeroconf") + ["ifaddr"]
 for package in ("qdarktheme", "pyvista", "pyvistaqt", "vtkmodules"):
     collected_datas, collected_binaries, collected_hiddenimports = collect_all(package)
     datas += collected_datas
