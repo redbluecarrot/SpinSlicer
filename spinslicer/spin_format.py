@@ -36,12 +36,16 @@ import io
 import json
 import math
 import os
+import re
 import tempfile
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
+
+from spinslicer.constants import MAX_METADATA_FILE_BYTES
+from spinslicer.print_plan import playback_warnings, validate_print_plan
 
 SPIN_FORMAT = "spin"
 SPIN_VERSION = 1
@@ -63,26 +67,15 @@ class SpinFormatError(ValueError):
 
 def rotation_name(angle_direction: int) -> str:
     """``video.rotation`` for the engine's ``angle_direction`` (+1 / -1), see the module doc."""
-    if int(angle_direction) not in (1, -1):
+    if isinstance(angle_direction, bool) or angle_direction not in (1, -1):
         raise SpinFormatError("angle_direction must be 1 or -1.")
     return "ccw_from_top" if int(angle_direction) == 1 else "cw_from_top"
 
 
 def generator_name() -> str:
-    try:
-        from importlib.metadata import version
+    from spinslicer import __version__
 
-        return f"SpinSlicer {version('spinslicer')}"
-    except Exception:  # noqa: BLE001 - running from a source checkout
-        pass
-    try:
-        import tomllib
-
-        root = Path(__file__).resolve().parent.parent
-        data = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
-        return f"SpinSlicer {data['project']['version']}"
-    except Exception:  # noqa: BLE001
-        return "SpinSlicer"
+    return f"SpinSlicer {__version__}"
 
 
 def sha256_file(path: str | os.PathLike[str], chunk: int = 1 << 20) -> str:
@@ -97,11 +90,52 @@ def sha256_file(path: str | os.PathLike[str], chunk: int = 1 << 20) -> str:
 
 
 def _finite(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return number if math.isfinite(number) else None
+
+
+def _check_manifest(meta: Any) -> str:
+    """Validate the fields SpinPi uses. Optional fields from older writers can be absent."""
+    if not isinstance(meta, dict) or meta.get("format") != SPIN_FORMAT:
+        raise SpinFormatError("spin.json: unknown format.")
+    if type(meta.get("version")) is not int or meta["version"] != SPIN_VERSION:
+        raise SpinFormatError(f"Unsupported .spin version {meta.get('version')!r}.")
+    video = meta.get("video")
+    if not isinstance(video, dict):
+        raise SpinFormatError("spin.json: missing video object.")
+    name = video.get("file", VIDEO_NAME)
+    if not isinstance(name, str) or not name or name in (MANIFEST_NAME, PREVIEW_NAME, SLICER_NAME):
+        raise SpinFormatError("spin.json: invalid video entry.")
+    sha = video.get("sha256")
+    if sha is not None and (not isinstance(sha, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", sha)):
+        raise SpinFormatError("spin.json: invalid video.sha256.")
+    if video.get("rotation") is not None and video["rotation"] not in ROTATIONS:
+        raise SpinFormatError("spin.json: invalid video.rotation.")
+    for key in ("frames", "frames_per_rev", "width", "height"):
+        value = video.get(key)
+        if value is not None and (type(value) is not int or value <= 0):
+            raise SpinFormatError(f"spin.json: invalid video.{key}.")
+    for section, fields in (
+        ("video", ("fps", "frame0_angle_deg")),
+        ("plan", ("revolutions", "rpm", "revolution_s", "print_time_s", "tolerance_pct", "exposure_factor", "brightness")),
+    ):
+        data = meta.get(section)
+        if data is None:
+            continue
+        if not isinstance(data, dict):
+            raise SpinFormatError(f"spin.json: invalid {section} object.")
+        for key in fields:
+            value = data.get(key)
+            if value is not None and (not isinstance(value, (int, float)) or _finite(value) is None
+                                      or (key not in ("frame0_angle_deg", "tolerance_pct") and value <= 0)
+                                      or (key == "tolerance_pct" and value < 0)):
+                raise SpinFormatError(f"spin.json: invalid {section}.{key}.")
+    return name
 
 
 @dataclass
@@ -137,16 +171,23 @@ class PrintJob:
         dimmed by ``brightness`` and the user may push the exposure, so the number of
         revolutions is scaled the same way as the print page's duration.
         """
+        try:
+            validate_print_plan(self.plan)
+        except (ValueError, OverflowError) as exc:
+            raise SpinFormatError(str(exc)) from exc
+        if (_finite(self.exposure) is None or self.exposure <= 0
+                or _finite(self.brightness) is None or not 0.05 <= self.brightness <= 1):
+            raise SpinFormatError("Invalid exposure or brightness.")
         revolution_s = self.revolution_s
         section: dict[str, Any] = {
             "revolution_s": revolution_s,
             "rpm": 60.0 / revolution_s if revolution_s > 0 else None,
             "tolerance_pct": _finite(self.plan.get("exposure_tolerance_pct")) or 0.0,
-            "warnings": [str(w) for w in self.plan.get("warnings", [])],
+            "warnings": playback_warnings(self.plan, self.fps, self.exposure, self.brightness),
         }
         total = _finite(self.plan.get("frame_exposure_total_s"))
         if total and total > 0 and self.fps > 0:
-            scale = max(float(self.exposure), 0.0) / max(float(self.brightness), 0.05)
+            scale = float(self.exposure) / float(self.brightness)
             # frame_exposure_total_s is the light time of each frame over the whole print;
             # every revolution shows each frame for 1/fps.
             revolutions = total * self.fps * scale
@@ -154,12 +195,20 @@ class PrintJob:
             section["print_time_s"] = revolutions * revolution_s
             section["exposure_factor"] = float(self.exposure)
             section["brightness"] = float(self.brightness)
+            black = _finite(self.plan.get("black_level_dose_pct_of_threshold"))
+            if black is not None:
+                section["black_level_dose_pct_of_threshold"] = black * scale
         else:
             section["revolutions"] = None
             section["print_time_s"] = None
         return section
 
     def video_section(self, sha256: str = "", file: str = VIDEO_NAME) -> dict[str, Any]:
+        for value in (self.frames, self.width, self.height, self.frames_per_rev or self.frames):
+            if type(value) is not int or value <= 0:
+                raise SpinFormatError("Invalid frame count or dimensions.")
+        if _finite(self.fps) is None or self.fps <= 0 or _finite(self.frame0_angle_deg) is None:
+            raise SpinFormatError("Invalid frame rate or angle.")
         return {
             "file": file,
             "sha256": sha256,
@@ -201,36 +250,56 @@ class PrintJob:
             tag["resin"] = dict(self.resin)
         if self.printer.get("profile_id"):
             tag["printer_profile_id"] = self.printer["profile_id"]
+        projector = self.printer.get("projector")
+        if isinstance(projector, dict) and projector.get("vial_width_px"):
+            tag["vial_width_px"] = projector["vial_width_px"]
         return tag
 
 
 def mp4_comment(job: PrintJob) -> str:
     """JSON for ffmpeg ``-metadata comment=…`` (ASCII so every tool keeps it intact)."""
-    return json.dumps(job.mp4_tag(), ensure_ascii=True, separators=(",", ":"))
+    return json.dumps(job.mp4_tag(), ensure_ascii=True, separators=(",", ":"), allow_nan=False)
 
 
 def write_spin(path: str | os.PathLike[str], job: PrintJob, video_path: str | os.PathLike[str], *,
                preview_png: Optional[bytes] = None, slicer_settings: Optional[dict[str, Any]] = None,
-               created: Optional[str] = None) -> dict[str, Any]:
+               created: Optional[str] = None, cancelled: Callable[[], bool] | None = None) -> dict[str, Any]:
     """Write a ``.spin`` file atomically and return its spin.json."""
     video_path = Path(video_path)
     if not video_path.is_file() or video_path.stat().st_size == 0:
         raise SpinFormatError(f"No video to pack: {video_path}")
     manifest = job.manifest(sha256_file(video_path), created=created)
+    _check_manifest(manifest)
+    metadata = json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+    if len(metadata) > MAX_METADATA_FILE_BYTES:
+        raise SpinFormatError("spin.json is too large.")
     target = Path(path)
+    if target.is_symlink() or target.resolve() == video_path.resolve():
+        raise SpinFormatError(f"Invalid .spin destination: {target}")
     if not target.parent.is_dir():
         raise SpinFormatError(f"Folder does not exist: {target.parent}")
     fd, temporary = tempfile.mkstemp(prefix=".spinslicer-", suffix=SPIN_EXTENSION, dir=str(target.parent))
     os.close(fd)
     try:
         with zipfile.ZipFile(temporary, "w", compression=zipfile.ZIP_STORED, allowZip64=True) as archive:
-            archive.writestr(MANIFEST_NAME, json.dumps(manifest, ensure_ascii=False, indent=2))
-            archive.write(video_path, VIDEO_NAME)
+            archive.writestr(MANIFEST_NAME, metadata)
+            digest = hashlib.sha256()
+            size = video_path.stat().st_size
+            with video_path.open("rb") as src, archive.open(VIDEO_NAME, "w", force_zip64=size >= (1 << 31)) as dst:
+                for block in iter(lambda: src.read(1 << 20), b""):
+                    if cancelled and cancelled():
+                        raise InterruptedError()
+                    digest.update(block)
+                    dst.write(block)
+            if digest.hexdigest() != manifest["video"]["sha256"]:
+                raise SpinFormatError("Video changed during packing.")
             if preview_png:
                 archive.writestr(PREVIEW_NAME, preview_png)
             if slicer_settings is not None:
                 archive.writestr(SLICER_NAME, json.dumps(slicer_settings, ensure_ascii=False, indent=2,
-                                                         default=str))
+                                                         default=str, allow_nan=False))
+        if cancelled and cancelled():
+            raise InterruptedError()
         os.replace(temporary, target)
     except BaseException:
         Path(temporary).unlink(missing_ok=True)
@@ -250,37 +319,33 @@ class SpinFile:
 
 
 def read_spin(path: str | os.PathLike[str], verify: bool = True) -> SpinFile:
-    """Open a ``.spin`` file and check what the format promises (sha256 when ``verify``)."""
+    """Check spin.json and, by default, stream the video through ZIP CRC and SHA-256."""
     try:
-        archive = zipfile.ZipFile(path)
-    except (OSError, zipfile.BadZipFile) as exc:
-        raise SpinFormatError(f"Not a .spin file: {exc}") from exc
-    with archive:
-        names = archive.namelist()
-        if not names or names[0] != MANIFEST_NAME:
-            raise SpinFormatError("spin.json must be the first entry.")
-        try:
-            manifest = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
-        except ValueError as exc:
-            raise SpinFormatError(f"spin.json is not valid JSON: {exc}") from exc
-        if not isinstance(manifest, dict) or manifest.get("format") != SPIN_FORMAT:
-            raise SpinFormatError("spin.json: format is not \"spin\".")
-        if manifest.get("version") != SPIN_VERSION:
-            raise SpinFormatError(f"Unsupported .spin version {manifest.get('version')!r}.")
-        video = manifest.get("video") or {}
-        video_name = str(video.get("file", VIDEO_NAME))
-        if video_name not in names:
-            raise SpinFormatError(f"{video_name} is missing.")
-        if verify and video.get("sha256"):
-            digest = hashlib.sha256()
+        with zipfile.ZipFile(path) as archive:
+            names = archive.namelist()
+            if not names or names[0] != MANIFEST_NAME:
+                raise SpinFormatError("spin.json must be the first entry.")
+            if len(set(names)) != len(names):
+                raise SpinFormatError("Duplicate archive entry.")
+            if archive.getinfo(MANIFEST_NAME).file_size > MAX_METADATA_FILE_BYTES:
+                raise SpinFormatError("spin.json is too large.")
             try:
+                manifest = json.loads(archive.read(MANIFEST_NAME).decode("utf-8"))
+            except (ValueError, RecursionError) as exc:
+                raise SpinFormatError(f"spin.json is not valid JSON: {exc}") from exc
+            video_name = _check_manifest(manifest)
+            if video_name not in names or not archive.getinfo(video_name).file_size:
+                raise SpinFormatError(f"{video_name} is missing or empty.")
+            if verify:
+                digest = hashlib.sha256()
                 with archive.open(video_name) as handle:
                     for block in iter(lambda: handle.read(1 << 20), b""):
                         digest.update(block)
-            except (OSError, zipfile.BadZipFile) as exc:      # the ZIP's own CRC caught it first
-                raise SpinFormatError(f"The video is damaged: {exc}") from exc
-            if digest.hexdigest() != video["sha256"]:
-                raise SpinFormatError("The video's sha256 does not match spin.json (damaged copy).")
+                expected = manifest["video"].get("sha256")
+                if expected and digest.hexdigest() != expected.lower():
+                    raise SpinFormatError("The video's sha256 does not match spin.json (damaged copy).")
+    except (OSError, EOFError, RuntimeError, zipfile.BadZipFile, zipfile.LargeZipFile) as exc:
+        raise SpinFormatError(f"Damaged .spin file: {exc}") from exc
     return SpinFile(manifest, names, str(path))
 
 
@@ -360,4 +425,19 @@ def spin_name(name: str) -> str:
     if base.lower().endswith(SPIN_EXTENSION):
         base = base[: -len(SPIN_EXTENSION)]
     safe = "".join(c if c.isalnum() or c in "-_." else "_" for c in base).strip("._") or "print"
-    return safe[:100] + SPIN_EXTENSION
+    if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9]", safe.partition(".")[0], re.IGNORECASE):
+        safe = "_" + safe
+    # FAT/NTFS count characters, the printer's Linux filesystem counts UTF-8 bytes.
+    safe = safe[:100].encode("utf-8")[:245].decode("utf-8", "ignore")  # room for .spin.part
+    return safe.rstrip(".") + SPIN_EXTENSION
+
+
+def upload_name(manifest: dict[str, Any]) -> str:
+    """Keep distinct jobs separate in SpinPi's library, where PUT replaces by name."""
+    data = {k: v for k, v in manifest.items() if k != "created"}
+    identity = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    suffix = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    # SpinPi normalizes to Latin/Cyrillic names. Preserve the full title in spin.json.
+    stem = spin_name(manifest["name"]).removesuffix(SPIN_EXTENSION)
+    stem = re.sub(r"[^A-Za-z0-9._\-Ѐ-ӿ]+", "_", stem)[:80].strip("._") or "print"
+    return f"{stem}-{suffix}{SPIN_EXTENSION}"

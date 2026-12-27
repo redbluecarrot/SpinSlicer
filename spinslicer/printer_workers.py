@@ -9,7 +9,7 @@ from typing import Any, Optional
 from PyQt6.QtCore import QThread, pyqtSignal
 
 from spinslicer import printer_link
-from spinslicer.spin_format import PrintJob, write_spin
+from spinslicer.spin_format import PrintJob, upload_name, write_spin
 
 
 class SpinPackWorker(QThread):
@@ -22,6 +22,7 @@ class SpinPackWorker(QThread):
     packed = pyqtSignal(str)               # path of the .spin file
     uploaded = pyqtSignal(str, object)     # printer label, the printer's answer
     failed = pyqtSignal(str)
+    cancelled = pyqtSignal()
 
     def __init__(self, job: PrintJob, video_path: str, spin_path: str, *,
                  preview_png: Optional[bytes] = None, slicer_settings: Optional[dict[str, Any]] = None,
@@ -43,9 +44,12 @@ class SpinPackWorker(QThread):
 
     def run(self) -> None:
         try:
+            if self._cancel.is_set():
+                self.cancelled.emit()
+                return
             self.progress.emit(0.0, "Упаковка файла .spin...")
-            write_spin(self.spin_path, self.job, self.video_path, preview_png=self.preview_png,
-                       slicer_settings=self.slicer_settings)
+            manifest = write_spin(self.spin_path, self.job, self.video_path, preview_png=self.preview_png,
+                                  slicer_settings=self.slicer_settings, cancelled=self._cancel.is_set)
             self.packed.emit(self.spin_path)
             if self.printer is not None:
                 last = [-1]
@@ -55,11 +59,17 @@ class SpinPackWorker(QThread):
                     if percent // 5 != last[0]:          # every 5 %: the log stays readable
                         last[0] = percent // 5
                         self.progress.emit(sent / max(total, 1), f"Отправка на принтер {percent}%")
-                answer = printer_link.upload(self.printer, self.spin_path, os.path.basename(self.spin_path),
+                name = upload_name(manifest)
+                answer = printer_link.upload(self.printer, self.spin_path, name,
                                              progress=report, cancelled=self._cancel.is_set)
+                if answer.get("ok") is not True or answer.get("name") != name:
+                    raise printer_link.PrinterError("Принтер не подтвердил имя файла. Печать не запрошена.")
                 self.uploaded.emit(self.printer.label, answer)
-        except printer_link.PrinterError as exc:
-            self.failed.emit(str(exc))
+        except (InterruptedError, printer_link.PrinterError) as exc:
+            if self._cancel.is_set():
+                self.cancelled.emit()
+            else:
+                self.failed.emit(str(exc))
         except Exception as exc:  # noqa: BLE001 - shown to the user
             self.failed.emit(f"{exc}\n{traceback.format_exc(limit=4)}")
         finally:
@@ -104,8 +114,8 @@ class ProfileWorker(QThread):
     def run(self) -> None:
         try:
             self.loaded.emit(self.address, printer_link.get_printer_profile(self.address, timeout_s=5.0))
-        except printer_link.PrinterError as exc:
-            self.failed.emit(self.address, str(exc))
+        except Exception as exc:  # noqa: BLE001 - no exception should escape a Qt thread
+            self.failed.emit(self.address, str(exc) or exc.__class__.__name__)
 
 
 class CallWorker(QThread):

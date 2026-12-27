@@ -21,6 +21,7 @@ from spinslicer.spin_format import (
     render_preview,
     rotation_name,
     spin_name,
+    upload_name,
     write_spin,
 )
 
@@ -96,6 +97,20 @@ def test_exposure_and_brightness_scale_the_revolutions(tmp_path):
     assert unknown["revolutions"] is None and unknown["revolution_s"] == pytest.approx(40.0)
 
 
+def test_warnings_follow_the_chosen_exposure_brightness_and_speed():
+    from spinslicer.print_plan import BLACK_WARNING, EXPOSURE_WARNING, TURNS_WARNING
+
+    plan = dict(PLAN, print_time_min_s=270, print_time_max_s=318, black_level_dose_pct_of_threshold=6,
+                warnings=["keep this", TURNS_WARNING])
+    bright = _job(plan=plan, exposure=0.90).plan_section()
+    assert bright["warnings"] == ["keep this"]
+    dim = _job(plan=plan, exposure=1.1, brightness=0.25).plan_section()
+    assert dim["black_level_dose_pct_of_threshold"] == pytest.approx(26.4)
+    assert set(dim["warnings"]) == {"keep this", BLACK_WARNING, EXPOSURE_WARNING}
+    assert TURNS_WARNING in _job(plan=plan, fps=8).plan_section()["warnings"]
+    assert plan["warnings"] == ["keep this", TURNS_WARNING]  # no edits to the run manifest
+
+
 def test_rotation_follows_the_engine_direction():
     assert rotation_name(1) == "ccw_from_top" and rotation_name(-1) == "cw_from_top"
     assert _job(angle_direction=-1).video_section()["rotation"] == "cw_from_top"
@@ -136,6 +151,58 @@ def test_spin_name_is_safe():
     assert spin_name("../../etc/passwd") == "passwd.spin"
     assert spin_name("cube.spin") == "cube.spin"
     assert spin_name("") == "print.spin"
+    assert spin_name("AUX") == "_AUX.spin"
+    assert spin_name("com1.stl") == "_com1.stl.spin"
+    assert len((spin_name("件" * 100) + ".part").encode()) <= 255
+
+
+def test_upload_name_survives_printer_normalization_and_ignores_creation_time():
+    job = _job(name="проба.件" * 100)
+    one = upload_name(job.manifest("a" * 64, created="2025-03-04T10:00:00Z"))
+    two = upload_name(job.manifest("a" * 64, created="2025-03-04T10:01:00Z"))
+    assert one == two == spin_name(one)
+    assert one.startswith("проба") and "件" not in one and len((one + ".part").encode()) <= 255
+
+
+@pytest.mark.parametrize("data", [
+    {"version": True}, {"video": "broken"}, {"video": {"frames": False}},
+    {"video": {"rotation": "clockwise"}}, {"video": {"fps": float("inf")}},
+    {"video": {"sha256": "short"}}, {"plan": ["weird"]}, {"plan": {"revolutions": -4}},
+])
+def test_invalid_metadata_is_rejected_even_without_hash_verification(tmp_path, data):
+    path = tmp_path / "bad.spin"
+    payload = {"format": "spin", "version": 1, "video": {"file": "video.mp4"}}
+    payload.update(data)
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("spin.json", json.dumps(payload))
+        archive.writestr("video.mp4", b"x")
+    with pytest.raises(SpinFormatError):
+        read_spin(path, verify=False)
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_video_must_be_unambiguous_and_nonempty(tmp_path, duplicate):
+    path = tmp_path / "empty.spin"
+    with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("spin.json", json.dumps({"format": "spin", "version": 1, "video": {}}))
+        archive.writestr("video.mp4", b"" if not duplicate else b"first")
+        if duplicate:
+            with pytest.warns(UserWarning):
+                archive.writestr("video.mp4", b"second")
+    with pytest.raises(SpinFormatError):
+        read_spin(path)
+
+
+def test_invalid_job_cannot_replace_the_previous_file(tmp_path):
+    path = tmp_path / "keep.spin"
+    path.write_bytes(b"previous")
+    video = _video(tmp_path)
+    for fields in ({"frames": 0}, {"fps": float("nan")}, {"exposure": 0},
+                   {"plan": {"frame_exposure_total_s": float("inf")}}):
+        with pytest.raises(SpinFormatError):
+            write_spin(path, _job(**fields), video)
+        assert path.read_bytes() == b"previous"
+    assert {p.name for p in tmp_path.iterdir()} == {"keep.spin", "video.mp4"}
 
 
 def test_mp4_tag_is_the_flat_plan_spinpi_reads():
@@ -144,6 +211,7 @@ def test_mp4_tag_is_the_flat_plan_spinpi_reads():
     assert tag["revolutions"] == pytest.approx(7.5) and tag["tolerance_pct"] == 6.0
     assert tag["frames"] == 1200 and tag["rotation"] == "ccw_from_top"
     assert mp4_comment(_job()).isascii()
+    assert _job(printer={"projector": {"vial_width_px": 620}}).mp4_tag()["vial_width_px"] == 620
 
 
 def test_mp4_export_carries_the_comment_tag(tmp_path):
@@ -245,6 +313,39 @@ def test_upload_reports_errors(tmp_path):
     closed = printer_link.PrinterAddress("127.0.0.1", 9)      # nothing listens there
     with pytest.raises(printer_link.PrinterError):
         printer_link.upload(closed, str(path), timeout_s=2.0)
+
+
+def test_network_jobs_with_the_same_title_do_not_replace_other_versions(tmp_path, printer):
+    from spinslicer.printer_workers import SpinPackWorker
+
+    def send(job, size=48):
+        worker = SpinPackWorker(job, str(_video(tmp_path, size)), str(tmp_path / "part.spin"), printer=printer)
+        names, failures = [], []
+        worker.uploaded.connect(lambda _, reply: names.append(reply["name"]))
+        worker.failed.connect(failures.append)
+        worker.run()
+        assert not failures
+        return names[0]
+
+    first = send(_job())
+    assert first == send(_job())
+    assert first != send(_job(exposure=1.1))
+    assert first != send(_job(), size=56)
+    assert len(_Printer.uploads) == 3
+    assert (tmp_path / "part.spin").exists()
+
+
+@pytest.mark.parametrize("reply", [{"ok": True, "name": "another.spin"}, {}, {"name": "part.spin"}])
+def test_different_or_unconfirmed_upload_is_never_reported_as_ready(tmp_path, monkeypatch, reply):
+    from spinslicer.printer_workers import SpinPackWorker
+    monkeypatch.setattr(printer_link, "upload", lambda *_args, **_kw: reply)
+    worker = SpinPackWorker(_job(), str(_video(tmp_path, 48)), str(tmp_path / "part.spin"),
+                            printer=printer_link.PrinterAddress("127.0.0.1", 1))
+    uploaded, failures = [], []
+    worker.uploaded.connect(lambda _, value: uploaded.append(value))
+    worker.failed.connect(failures.append)
+    worker.run()
+    assert not uploaded and failures
 
 
 def test_printer_profile(printer):

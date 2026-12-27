@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import math
 import os
 import socket
 import threading
@@ -44,8 +45,13 @@ class PrinterAddress:
     source: str = "manual"          # mdns | default | manual
 
     @property
+    def endpoint(self) -> str:
+        host = f"[{self.host}]" if ":" in self.host else self.host
+        return host if self.port == DEFAULT_PORT else f"{host}:{self.port}"
+
+    @property
     def label(self) -> str:
-        where = self.host if self.port == DEFAULT_PORT else f"{self.host}:{self.port}"
+        where = self.endpoint
         return f"{self.name} ({where})" if self.name and self.name != self.host else where
 
     def url(self, path: str) -> str:
@@ -60,16 +66,17 @@ def parse_address(text: str) -> PrinterAddress:
         raise PrinterError("Empty printer address.")
     if "://" not in text:
         text = "http://" + text
-    parts = urllib.parse.urlsplit(text)
+    try:
+        parts = urllib.parse.urlsplit(text)
+        host = parts.hostname
+        port = parts.port if parts.port is not None else DEFAULT_PORT
+    except ValueError as exc:
+        raise PrinterError("Invalid printer address or port.") from exc
     if parts.scheme not in ("http", ""):
         raise PrinterError("Only http:// printer addresses are supported.")
-    host = parts.hostname
-    if not host:
-        raise PrinterError(f"Not a printer address: {text}")
-    try:
-        port = parts.port or DEFAULT_PORT
-    except ValueError as exc:
-        raise PrinterError(f"Bad port in {text}") from exc
+    if (not host or not port or parts.username is not None or any(c.isspace() for c in host)
+            or "\\" in host or parts.netloc.endswith(":")):
+        raise PrinterError("Invalid printer address or port.")
     return PrinterAddress(host=host, port=port, source="manual")
 
 
@@ -306,11 +313,13 @@ def _pick(data: Any, *paths: str) -> Any:
 
 
 def _number(value: Any) -> Optional[float]:
+    if isinstance(value, bool):
+        return None
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
-    return number if number == number and abs(number) != float("inf") else None
+    return number if math.isfinite(number) else None
 
 
 def profile_settings(profile: dict[str, Any]) -> dict[str, Any]:
@@ -395,11 +404,13 @@ def post_json(address: PrinterAddress, path: str, body: dict[str, Any],
             raise PrinterError(_error_text(response.status, response.reason, raw))
         try:
             answer = json.loads(raw.decode("utf-8")) if raw else {}
-        except ValueError:
-            answer = {}
-        if isinstance(answer, dict) and answer.get("ok") is False:
+        except ValueError as exc:
+            raise PrinterError(f"{path}: invalid JSON") from exc
+        if not isinstance(answer, dict) or not answer:
+            raise PrinterError(f"{path}: empty or invalid response")
+        if answer.get("ok") is False or answer.get("error"):
             raise PrinterError(error_from(answer) or "the printer refused")
-        return answer if isinstance(answer, dict) else {}
+        return answer
     except (OSError, http.client.HTTPException) as exc:
         raise PrinterError(f"{address.label}: {exc}") from exc
     finally:
@@ -435,8 +446,57 @@ def can_confirm(profile: Optional[dict[str, Any]]) -> bool:
 
 
 def is_busy(state: dict[str, Any]) -> bool:
-    """The printer is running a print (spin-up, warm-up, dark pause or light)."""
-    return str(state.get("state")) in ("wait", "print")
+    """Do not replace a request another client has put on the printer's screen."""
+    return (state.get("state") in ("wait", "print") or bool(state.get("fit"))
+            or _pick(state, "request.state") in ("waiting_confirm", "starting"))
+
+
+@dataclass(frozen=True)
+class PrinterPlan:
+    """SpinPi's plan for the uploaded file, including its own exposure corrections."""
+    turns: int
+    time_s: float
+    rpm: float
+    deviation_pct: float | None
+    tolerance_pct: float | None
+    max_rpm: float | None
+    vial_mismatch: bool
+    other_printer: bool
+    cadence_ok: bool
+    exposure_factor: float
+
+    @property
+    def needs_review(self) -> bool:
+        return self.deviation_pct is None or abs(self.deviation_pct) > (self.tolerance_pct or 0) + 1e-6
+
+    @classmethod
+    def from_response(cls, data: dict[str, Any]) -> PrinterPlan:
+        def number(key: str, *, positive: bool = False) -> float:
+            value = _number(data.get(key))
+            if value is None or (positive and value <= 0):
+                raise PrinterError(f"/api/plan: {key}")
+            return value
+
+        turns = number("revs", positive=True)
+        seconds = number("time_s", positive=True)
+        if not turns.is_integer():
+            raise PrinterError("/api/plan: revs")
+        # SpinPi 0.8.0 returned time and turns before it reported RPM.
+        rpm = number("rpm", positive=True) if "rpm" in data else 60 * turns / seconds
+        if not math.isfinite(rpm) or rpm <= 0:
+            raise PrinterError("/api/plan: rpm")
+        deviation = number("dose_dev_pct") if data.get("dose_dev_pct") is not None else None
+        tolerance = number("tolerance_pct") if data.get("tolerance_pct") is not None else None
+        limit = number("max_rpm", positive=True) if data.get("max_rpm") is not None else None
+        factor = number("factor", positive=True) if "factor" in data else 1.0
+        resin = number("resin_factor", positive=True) if "resin_factor" in data else 1.0
+        return cls(int(turns), seconds, rpm, deviation, tolerance, limit,
+                   bool(data.get("vial_mismatch")), bool(data.get("other_printer")),
+                   data.get("cadence_ok") is not False, factor * resin)
+
+
+def get_plan(address: PrinterAddress, name: str) -> PrinterPlan:
+    return PrinterPlan.from_response(post_json(address, "/api/plan", {"id": "lib/" + name}))
 
 
 def start_print(address: PrinterAddress, name: str) -> dict[str, Any]:
@@ -444,12 +504,26 @@ def start_print(address: PrinterAddress, name: str) -> dict[str, Any]:
     screen asks "Print?" and a yes there starts it (the vial has to be in place). Returns the
     request (``state`` = ``waiting_confirm``)."""
     answer = post_json(address, "/api/print", {"id": "lib/" + name, "confirm": True})
-    return answer.get("request") or {"state": "waiting_confirm"}
+    request = answer.get("request")
+    if (not isinstance(request, dict) or request.get("id") != "lib/" + name
+            or request.get("state") not in ("waiting_confirm", "starting", "started")):
+        raise PrinterError("No matching confirmation request. Check the printer screen.")
+    return request
 
 
 def get_state(address: PrinterAddress, timeout_s: float = 5.0) -> dict[str, Any]:
     data = get_json(address, "/api/state", timeout_s)
-    return data if isinstance(data, dict) else {}
+    if not isinstance(data, dict) or not isinstance(data.get("state"), str):
+        raise PrinterError("/api/state: invalid response")
+    for key in ("request", "job"):
+        if data.get(key) is not None and not isinstance(data[key], dict):
+            raise PrinterError(f"/api/state: {key}")
+    return data
+
+
+def cancel_request(address: PrinterAddress) -> None:
+    """Cancel the question on the screen. This never stops a running print."""
+    post_json(address, "/api/request/cancel", {})
 
 
 def stop_print(address: PrinterAddress) -> None:
@@ -472,35 +546,71 @@ def get_history(address: PrinterAddress, timeout_s: float = TIMEOUT_S) -> dict[s
 
 
 def dose_suggestion(history: dict[str, Any], rid: str, gel_now: float) -> Optional[tuple[float, int]]:
-    """(gel dose, prints it is based on) from this printer's answers for this resin, or None.
+    """Suggest a gel dose for neutral slider exposure, after resetting the resin correction.
 
-    Each answered print says what dose was right for it: the gel dose it was sliced with times the
-    correction the printer used (general x resin). An "ok" gives it directly (the last one counts);
-    an "under" and an "over" without an "ok" meet in the middle (geometric mean); answers in one
-    direction only are not enough to say how far."""
+    The general correction remains enabled. The ratio of the two planned times captures
+    both printer corrections, integer turns and speed trim. The file's brightness has
+    already been compensated in print_time_s. Old logs may only contain the factors.
+    """
+    general = _number(history.get("factor", 1.0))
+    prints = history.get("prints")
+    if not general or general < 0 or not isinstance(prints, list) or not math.isfinite(gel_now):
+        return None
     rows = []
-    for h in history.get("prints") or []:
+    for h in prints:
         if not isinstance(h, dict) or h.get("resin_id") != rid or h.get("result") not in RESULTS:
             continue
-        raw = h.get("resin")
-        resin: dict[str, Any] = raw if isinstance(raw, dict) else {}
-        gel = _number(resin.get("gel_dose_mj_cm3")) or gel_now
-        k = (_number(h.get("factor")) or 1.0) * (_number(h.get("resin_factor")) or 1.0)
-        if gel and gel > 0 and k > 0:
-            rows.append((h["result"], gel * k))
+        if h.get("printer_id") and history.get("printer_id") and h["printer_id"] != history["printer_id"]:
+            continue
+        # Replacing a missing historical dose with the current one compounds a
+        # correction every time the printer reconnects.
+        gel = _number(_pick(h, "resin.gel_dose_mj_cm3"))
+        plan = h.get("plan") if isinstance(h.get("plan"), dict) else {}
+        assert isinstance(plan, dict)
+        exposure = _number(plan.get("exposure_factor", 1.0))
+        if not gel or gel < 0 or not exposure or exposure < 0:
+            continue
+        if "print_time_s" in plan and "time_s" in h:
+            duration, original = _number(h["time_s"]), _number(plan["print_time_s"])
+            if not duration or not original or duration < 0 or original < 0:
+                continue
+            scale = duration / original
+        else:
+            factor = _number(h.get("factor", 1.0))
+            resin = _number(h.get("resin_factor", 1.0))
+            if not factor or not resin or factor < 0 or resin < 0:
+                continue
+            scale = factor * resin
+        dose = gel * exposure * scale / general
+        if math.isfinite(dose) and dose > 0:
+            rows.append((h["result"], dose))
     oks = [d for r, d in rows if r == "ok"]
     if oks:
         return oks[-1], len(rows)
     under = [d for r, d in rows if r == "under"]
     over = [d for r, d in rows if r == "over"]
-    if under and over:
-        return (under[-1] * over[-1]) ** 0.5, len(rows)
+    if under and over and max(under) < min(over):
+        return math.sqrt(max(under)) * math.sqrt(min(over)), len(rows)
     return None
 
 
 def reset_resin_factor(address: PrinterAddress, rid: str) -> dict[str, Any]:
     """The suggestion went into the resin's dose: the printer's correction for it starts again at 1."""
-    return post_json(address, "/api/settings", {"resin_factor": {"resin_id": rid, "value": 1.0}})
+    reply = post_json(address, "/api/settings", {"resin_factor": {"resin_id": rid, "value": 1.0}})
+    factors = _pick(reply, "settings.resin_factors")
+    if reply.get("ok") is not True or (isinstance(factors, dict) and factors.get(rid, 1.0) != 1.0):
+        raise PrinterError("/api/settings: resin_factor")
+    return reply
+
+
+def rate_print(address: PrinterAddress, result: str, file_id: str, number: int) -> dict[str, Any]:
+    """SpinPi rates the most recent print only. Recheck it after the user closes the dialog."""
+    rows = get_history(address).get("prints")
+    last = rows[-1] if isinstance(rows, list) and rows else None
+    if (not isinstance(last, dict) or last.get("n") != number or last.get("id") != file_id
+            or last.get("result")):
+        raise PrinterError("Печать уже оценили или на принтере появилась другая запись.")
+    return send_result(address, result)
 
 
 def send_result(address: PrinterAddress, result: str) -> dict[str, Any]:
@@ -514,13 +624,13 @@ def print_stage(state: dict[str, Any]) -> tuple[str, Optional[float], str]:
     """For the progress card: (stage, progress 0..1 or None, detail) of the print the slicer sent."""
     what, progress, turn, turns, left = describe_state(state)
     if what == "waiting_confirm":
-        return "Ждёт подтверждения на экране принтера", None, "джойстик вправо — печатать"
+        return "Ждёт подтверждения на экране принтера", None, "Нажми энкодер на принтере."
     if what == "starting":
         wait = state.get("wait")
         if isinstance(wait, (list, tuple)) and len(wait) == 2:
             secs, kind = wait
             name = {"spin": "Разгон", "warm": "Прогрев проектора", "dark": "Пауза до света"}.get(str(kind), "Подготовка")
-            m, s = divmod(int(float(secs) + 0.99), 60)
+            m, s = divmod(math.ceil(max(0.0, _number(secs) or 0.0)), 60)
             return name, None, f"{m}:{s:02d}"
         return "Подготовка", None, "разгон, прогрев, пауза до света"
     if what == "printing":
@@ -541,21 +651,24 @@ def describe_state(state: dict[str, Any]) -> tuple[str, float, int, int, float]:
     yes the last print can still say ``done``. SpinPi 0.8.2+ numbers its prints (``job.seq``,
     ``request.job_seq``), so only our own print's state is taken.
     """
-    request = state.get("request") or {}
+    request = state.get("request") if isinstance(state.get("request"), dict) else {}
+    assert isinstance(request, dict)
     asked = request.get("state")
-    job = state.get("job") or {}
-    progress = float(job.get("progress") or 0.0)
-    turn, turns = int(job.get("turn") or 0), int(job.get("revs") or 0)
-    left = float(job.get("left_s") or 0.0)
+    job = state.get("job") if isinstance(state.get("job"), dict) else {}
+    assert isinstance(job, dict)
+    progress = min(1.0, max(0.0, _number(job.get("progress")) or 0.0))
+    turn, turns = int(_number(job.get("turn")) or 0), int(_number(job.get("revs")) or 0)
+    left = max(0.0, _number(job.get("left_s")) or 0.0)
     if asked in ("waiting_confirm", "cancelled", "expired", "replaced"):
         return asked, 0.0, 0, 0, 0.0
     if asked == "error":
         return "error", 0.0, 0, 0, 0.0
     if asked == "starting":   # the yes is in, the printer is starting the job
         return "starting", 0.0, 0, 0, 0.0
-    ours = request.get("job_seq")
-    if ours is not None and job.get("seq") != ours:
-        if job.get("seq") is None or int(job["seq"]) < int(ours):
+    ours = _number(request.get("job_seq"))
+    seq = _number(job.get("seq"))
+    if ours is not None and seq != ours:
+        if seq is None or seq < ours:
             return "starting", 0.0, 0, 0, 0.0
         return "replaced", 0.0, 0, 0, 0.0   # a later print took the printer
     what = {"wait": "starting", "print": "printing", "done": "done", "error": "error"}.get(
@@ -574,6 +687,32 @@ PROFILE_FIELDS: dict[str, tuple[str, str]] = {
     "vial_width_px": ("колба на экране", "calibration:vial_px"),
     "offset_x_px": ("сдвиг по X", "calibration:offset_px"),
 }
+
+
+def changed_profile_fields(seen: dict[str, Any], settings: dict[str, Any]) -> list[str]:
+    """Compare /api/state with the measurements read on connection.
+
+    SpinPi exposes the profile under different keys in /api/state. It also
+    has default offsets and widths before calibration. Treat those as unknown
+    just like /api/printer does. Older versions can omit entire sections.
+    """
+    profile = settings.get("profile")
+    changed = []
+    for key, (_label, target) in PROFILE_FIELDS.items():
+        if target.startswith("calibration:"):
+            field = target.split(":", 1)[1]
+            if "calibrated" not in settings or (settings["calibrated"] and field not in settings):
+                continue
+            current = _number(settings.get(field)) if settings["calibrated"] else None
+        else:
+            if not isinstance(profile, dict) or target not in profile:
+                continue
+            current = _number(profile[target])
+            if current is not None and current <= 0:
+                current = None
+        if current != seen.get(key):
+            changed.append(key)
+    return changed
 
 
 def profile_diff(printer: dict[str, Any], slicer: dict[str, Any]) -> list[tuple[str, str, Any, Any]]:
